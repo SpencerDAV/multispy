@@ -464,6 +464,32 @@ class ObjectAnchor:
 
 
 @dataclass
+class MeshPiece:
+    """A named stretch of one mesh: which vertices and faces belong to it.
+
+    A template normally describes one body, and then this is empty. It is for a
+    mesh welded out of several -- the sensor array, where fifteen sensors become
+    one rigid object -- and it is what keeps that body from being anonymous once
+    it is one file. Without it the merged mesh can be drawn and placed but not
+    *discussed*: nothing can say which sixth of it the file convicted, which
+    sixth a residual belongs to, or which sixth to leave out and build again.
+
+    ``verdict`` is whatever the thing that welded it had to say about the piece
+    -- for the array, the field-of-view verdict from
+    :func:`multispy.sensors.diagnose`. Carried rather than recomputed, because
+    it is a judgement made at build time against the file, and the project that
+    holds the mesh afterwards has no way to reach that file again.
+    """
+
+    name: str
+    v0: int = 0
+    v1: int = 0
+    f0: int = 0
+    f1: int = 0
+    verdict: str = ""
+
+
+@dataclass
 class OpticalFrame:
     """Where a camera actually looks, relative to the body the CAD model describes.
 
@@ -510,6 +536,9 @@ class ObjectTemplate:
     template because one project can hold both a machined bracket and a turned
     shaft, which want different answers."""
     anchors: list[ObjectAnchor] = field(default_factory=list)
+    pieces: list[MeshPiece] = field(default_factory=list)
+    """Named stretches of the mesh, for a body welded out of several. Empty for
+    an ordinary one-body model, which is almost all of them."""
     optical: OpticalFrame | None = None
 
     def anchor(self, name: str) -> ObjectAnchor | None:
@@ -1463,6 +1492,7 @@ class Project:
                     "unit_scale": t.unit_scale,
                     "crease_angle": t.crease_angle,
                     "anchors": [asdict(a) for a in t.anchors],
+                    "pieces": [asdict(x) for x in t.pieces],
                     "optical": asdict(t.optical) if t.optical is not None else None,
                 }
                 for tid, t in self.templates.items()
@@ -1605,6 +1635,17 @@ class Project:
                 anchors=[
                     ObjectAnchor(name=clean_anchor_name(a["name"]), xyz=[float(v) for v in a["xyz"]])
                     for a in raw.get("anchors", [])
+                ],
+                pieces=[
+                    MeshPiece(
+                        name=str(x.get("name", "")),
+                        v0=int(x.get("v0", 0)),
+                        v1=int(x.get("v1", 0)),
+                        f0=int(x.get("f0", 0)),
+                        f1=int(x.get("f1", 0)),
+                        verdict=str(x.get("verdict", "")),
+                    )
+                    for x in raw.get("pieces", [])
                 ],
                 optical=None
                 if not optical_raw

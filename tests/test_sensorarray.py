@@ -564,6 +564,45 @@ def test_the_project_round_trips_with_the_array_in_it():
         assert any(o.id == ARRAY_INSTANCE for o in back.instances)
 
 
+def test_each_sensor_keeps_its_own_stretch_of_the_merged_mesh():
+    """The welded body must stay able to say which sixth of it is which sensor.
+
+    Without this the array is one anonymous object: nothing can colour a
+    convicted sensor apart from the rest, attribute a residual, or name what to
+    leave out and build again. The ranges exist on the members at build time;
+    this is about their surviving into the project and back off disk.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        project, build, _installed = scene(Path(d))
+        back = Project.from_dict(project.to_dict(), path=project.path)
+        pieces = back.templates[ARRAY_TEMPLATE].pieces
+        assert len(pieces) == len(build.members), f"{len(pieces)} pieces for {len(build.members)}"
+        assert [x.name for x in pieces] == [m.serial for m in build.members]
+        # the ranges must tile the mesh exactly: every vertex belongs to one
+        # sensor and no vertex to two, or a colour would bleed between bodies
+        assert pieces[0].v0 == 0
+        for earlier, later in zip(pieces, pieces[1:]):
+            assert earlier.v1 == later.v0, f"gap or overlap at {later.name}"
+        assert pieces[-1].v1 == build.mesh.n_vertices, "the last piece does not reach the end"
+        for x, m in zip(pieces, build.members):
+            assert (x.v0, x.v1, x.f0, x.f1) == (m.v0, m.v1, m.f0, m.f1), x.name
+            assert x.verdict == m.verdict
+
+
+def test_a_convicted_member_is_marked_as_such_on_the_body():
+    with tempfile.TemporaryDirectory() as d:
+        # 200003 is convicted, so the default would drop it; admitted by
+        # EVERY_VERDICT it must arrive on the body wearing its verdict
+        text = export_text(shift={"200003": (900.0, 0.0, 0.0)})
+        project, build, _installed = scene(Path(d), text=text, include=EVERY_VERDICT)
+        pieces = project.templates[ARRAY_TEMPLATE].pieces
+        bad = [x for x in pieces if x.verdict == SUSPECT]
+        assert [x.name for x in bad] == ["200003"], [(x.name, x.verdict) for x in pieces]
+        assert bad[0].v1 > bad[0].v0, "the convicted piece has no vertices to draw"
+        # and the sensors that passed must not be marked
+        assert all(x.verdict == CONSISTENT for x in pieces if x.name != "200003"),             [(x.name, x.verdict) for x in pieces]
+
+
 def test_fit_recovers_a_known_pose_from_marks():
     angle = math.radians(-8.0)
     R = np.array(

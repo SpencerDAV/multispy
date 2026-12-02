@@ -894,7 +894,7 @@ def install(
     sensors in the photographs is a free and complete check of the calibration,
     the nominals and the cameras at once. Nothing is fitted to produce it.
     """
-    from .project import ObjectAnchor, ObjectInstance, ObjectTemplate
+    from .project import MeshPiece, ObjectAnchor, ObjectInstance, ObjectTemplate
 
     out = InstallReport(template=template_id, instance=instance_id)
     if not build.ok or build.mesh is None:
@@ -926,6 +926,16 @@ def install(
         ObjectAnchor(name=name, xyz=[float(v) for v in xyz]) for name, xyz in build.anchors
     ]
     out.n_anchors = len(template.anchors)
+    # Which stretch of the merged mesh is which sensor, carried into the
+    # project so the body stops being anonymous the moment it is one file.
+    # The vertex ranges already exist on the members; writing them down is what
+    # lets a drawing colour the convicted sensors apart from the rest, and lets
+    # anyone reading the project afterwards see that the array is fifteen
+    # things and not one.
+    template.pieces = [
+        MeshPiece(name=m.serial, v0=m.v0, v1=m.v1, f0=m.f0, f1=m.f1, verdict=m.verdict)
+        for m in build.members
+    ]
 
     inst = next((o for o in project.instances if o.id == instance_id), None)
     if inst is None:

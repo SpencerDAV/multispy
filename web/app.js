@@ -2441,6 +2441,7 @@ function drawObjectShaded(im, z) {
     const template = templateOf(inst);
     const mesh = template && meshFor(inst.template);
     if (!mesh || !mesh.faces || !mesh.faces.length) continue;
+    const flagged = flaggedRanges(template);
 
     const world = mesh.vertices.map((v) => objectToWorld(inst, template, v));
     const screen = world.map((X) => projectWorld(im, X));
@@ -2471,6 +2472,7 @@ function drawObjectShaded(im, z) {
         a, b, c,
         d: (depth[f[0]] + depth[f[1]] + depth[f[2]]) / 3,
         shade: 0.32 + 0.68 * lam,
+        bad: flagged.length > 0 && inAnyRange(flagged, f[0]),
       });
     }
     if (!faces.length) continue;
@@ -2481,12 +2483,14 @@ function drawObjectShaded(im, z) {
       : selected ? [255, 210, 74]
       : inst.locked ? [154, 255, 200]
       : [127, 212, 255];
+    const BAD = [226, 85, 61];
     const alpha = selected || inst.is_part ? 0.5 : 0.34;
 
     for (const f of faces) {
       const t = f.shade;
-      ctx.fillStyle = `rgba(${Math.round(base[0] * t)},${Math.round(base[1] * t)},`
-                    + `${Math.round(base[2] * t)},${alpha})`;
+      const c0 = f.bad ? BAD : base;
+      ctx.fillStyle = `rgba(${Math.round(c0[0] * t)},${Math.round(c0[1] * t)},`
+                    + `${Math.round(c0[2] * t)},${alpha})`;
       ctx.beginPath();
       ctx.moveTo(f.a.x, f.a.y);
       ctx.lineTo(f.b.x, f.b.y);
@@ -2495,6 +2499,44 @@ function drawObjectShaded(im, z) {
       ctx.fill();
     }
   }
+}
+
+/* A welded body's pieces that the thing which welded it did not pass.
+ *
+ * "consistent" and "edge" are the two verdicts the array's default admits, so
+ * anything else here is a sensor that only got in because the field-of-view
+ * check was overruled. Those are exactly the ones worth seeing apart from the
+ * rest: in a rigid body a bad member does not stand out in the residuals, it
+ * quietly pulls the pose, so the drawing is the only place it can show.
+ *
+ * Returns vertex ranges rather than a per-vertex flag because a merged array
+ * runs to tens of thousands of vertices and this is called per body per frame;
+ * a dozen range tests beat allocating an array that size on every repaint.
+ */
+const PASSING_VERDICTS = new Set(['', 'consistent', 'edge']);
+
+function flaggedRanges(template) {
+  const pieces = (template && template.pieces) || [];
+  const out = [];
+  for (const piece of pieces) {
+    if (!PASSING_VERDICTS.has(piece.verdict || '')) out.push([piece.v0, piece.v1]);
+  }
+  return out;
+}
+
+function inAnyRange(ranges, i) {
+  for (let k = 0; k < ranges.length; k++) {
+    if (i >= ranges[k][0] && i < ranges[k][1]) return true;
+  }
+  return false;
+}
+
+/** The piece of a welded body a vertex belongs to, or null. */
+function pieceAt(template, i) {
+  for (const piece of (template && template.pieces) || []) {
+    if (i >= piece.v0 && i < piece.v1) return piece;
+  }
+  return null;
 }
 
 function drawObjectModels(im, z) {
@@ -2510,12 +2552,22 @@ function drawObjectModels(im, z) {
     const screen = world.map((X) => projectWorld(im, X));
     const shown = overlayBudget(mesh.edges.length, placed.length, 6000);
 
+    /* Edges of a convicted piece are held back and stroked afterwards in the
+     * bad colour, so a sensor the file got wrong is visible as itself inside a
+     * body that is otherwise one object. Two passes rather than a stroke per
+     * edge: the colour changes once, not ten thousand times. */
+    const flagged = flaggedRanges(template);
+    const held = [];
     ctx.beginPath();
     for (let k = 0; k < shown; k++) {
       const e = mesh.edges[k];
       const a = screen[e[0]];
       const b = screen[e[1]];
       if (!a || !b) continue; // the edge crosses behind the camera
+      if (flagged.length && (inAnyRange(flagged, e[0]) || inAnyRange(flagged, e[1]))) {
+        held.push([a, b]);
+        continue;
+      }
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
     }
@@ -2529,6 +2581,19 @@ function drawObjectModels(im, z) {
       : selected ? '#ffd24a99' : inst.locked ? '#9affc866' : '#7fd4ff66';
     ctx.lineWidth = (inst.is_part ? 1.8 : selected ? 1.6 : 1.1) / z;
     ctx.stroke();
+
+    if (held.length) {
+      ctx.beginPath();
+      for (const [a, b] of held) {
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      // brighter and heavier than the body around it: this is a warning, and
+      // at the zoom a whole cell is viewed at a dimmer line would be lost
+      ctx.strokeStyle = selected ? '#e2553ddd' : '#e2553daa';
+      ctx.lineWidth = (selected ? 1.8 : 1.4) / z;
+      ctx.stroke();
+    }
 
     const center = projectWorld(im, objectToWorld(inst, template, [0, 0, 0]));
     if (center && z > 0.12) {
@@ -6399,6 +6464,20 @@ function renderObjectsPanel() {
             + `<input type="text" id="objlabel" value="${escapeHtml(inst.label)}" style="width:140px"></div>`;
       html += `<label class="toggle"><input type="checkbox" id="objlocked"${inst.locked ? ' checked' : ''}>`
             + ` lock — this object is the world frame</label>`;
+      /* The legend for the red in the overlay. Read off the template rather
+       * than the build report, so it is still here after a reload: the build
+       * happens once and the body outlives it, and a colour nobody can name is
+       * worse than no colour. */
+      const flagged = (templateOf(inst) || {}).pieces || [];
+      const bad = flagged.filter((x) => !PASSING_VERDICTS.has(x.verdict || ''));
+      if (bad.length) {
+        html += `<div class="note bad">Drawn in red: `
+              + bad.map((x) => `${escapeHtml(x.name)} (${escapeHtml(x.verdict)})`).join(', ')
+              + `. ${bad.length} of ${flagged.length} piece(s) of this body failed the `
+              + `field-of-view check and were welded in anyway. The body is rigid, so they `
+              + `pull its pose instead of showing up in its residuals — if the red ones are `
+              + `the ones sitting off the real hardware, build again without them.</div>`;
+      }
       /* The per-body half of "take the CAD out of the solve". The project-wide
        * switch lives in the CAD panel beside the verdict that justifies it;
        * this one is for the single body you have just caught, which is the
