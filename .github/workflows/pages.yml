@@ -52,12 +52,22 @@ jobs:
             || { echo "config.js does not point at a versioned worker"; exit 1; }
           # every sample the manifest advertises has to be there to click on,
           # and a sample that 404s is worse than one the menu never offered
+          #
+          # An empty manifest is allowed and is not the same thing as a broken
+          # one. This check used to fail on it, on the reasoning that nothing
+          # would appear in the menu -- true, and that is now the intended
+          # state: the one sample this site shipped was a real measured part and
+          # was taken out deliberately. The client already treats an empty list
+          # and an absent manifest alike and simply leaves the Samples section
+          # hidden, so there is nothing here to go wrong. What this step still
+          # guarantees is the thing worth guaranteeing, that the manifest and
+          # the shipped blobs agree, and that holds for zero of them.
           python - <<'PY'
           import json, pathlib, sys
           manifest = pathlib.Path("dist/samples/index.json")
           entries = json.loads(manifest.read_text())
           if not entries:
-              sys.exit("samples/index.json is empty; nothing would appear in the menu")
+              print("  no samples shipped; the menu's Samples section stays hidden")
           for entry in entries:
               blob = pathlib.Path("dist/samples") / entry["file"]
               if not blob.is_file():
