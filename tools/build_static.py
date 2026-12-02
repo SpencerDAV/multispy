@@ -101,6 +101,7 @@ new module cannot be half-added again.
 DOC_LINK_REWRITES = {
     'href="/docs/tutorial"': 'href="tutorial.html"',
     'href="/docs/readme"': 'href="readme.html"',
+    'href="/docs/photos"': 'href="photos.html"',
     'href="/"': 'href="../index.html"',
 }
 

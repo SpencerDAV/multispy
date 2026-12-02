@@ -1,0 +1,239 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" role="img" aria-labelledby="pg-title pg-desc" font-family="Segoe UI, system-ui, -apple-system, sans-serif">
+  <title id="pg-title">Shooting photos for MultiSpy at a glance</title>
+  <desc id="pg-desc">Four do and don't diagrams: walk an arc around the subject instead of turning on the spot; overlap neighbouring photos by about 60 percent and share four or more points in one unbroken chain; shoot corner-on so edges on two axes converge, not square-on; stay on one lens with no zoom. Plus: keep the original files, keep corners sharp and lit, and measure one long distance.</desc>
+  <style>
+    .pg-panel { fill: #1c1f25; stroke: #32373f; stroke-width: 1.5; }
+    .pg-h { fill: #e4e7ec; font-size: 19px; font-weight: 600; }
+    .pg-h2 { fill: #e4e7ec; font-size: 14px; font-weight: 600; }
+    .pg-num { fill: #5a9cff; font-size: 19px; font-weight: 700; }
+    .pg-do { fill: #43c47c; font-size: 13px; font-weight: 700; letter-spacing: .6px; }
+    .pg-dont { fill: #ef6461; font-size: 13px; font-weight: 700; letter-spacing: .6px; }
+    .pg-cap { fill: #c9ced8; font-size: 13px; }
+    .pg-dim { fill: #969ca8; font-size: 12px; }
+    .pg-split { stroke: #32373f; stroke-width: 1; stroke-dasharray: 4 4; }
+    .pg-subject { fill: #2c323c; stroke: #e4e7ec; stroke-width: 1.5; }
+    .pg-ray { stroke: #969ca8; stroke-width: 1; stroke-dasharray: 3 3; }
+    .pg-good { fill: #43c47c; }
+    .pg-bad { fill: #ef6461; }
+    .pg-arc { fill: none; stroke: #43c47c; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .pg-chip { fill: #23272f; stroke: #32373f; stroke-width: 1; }
+  </style>
+  <defs>
+    <marker id="pg-arrow-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#43c47c"/>
+    </marker>
+    <marker id="pg-arrow-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#ef6461"/>
+    </marker>
+    <marker id="pg-arrow-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#969ca8"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="700" rx="14" fill="#15171b"/>
+
+  <!-- ============ 1. Move sideways ============ -->
+  <rect class="pg-panel" x="20" y="20" width="450" height="280" rx="10"/>
+  <text x="40" y="52"><tspan class="pg-num">1 </tspan><tspan class="pg-h">Move sideways, don't just turn</tspan></text>
+  <line class="pg-split" x1="245" y1="72" x2="245" y2="288"/>
+
+  <text class="pg-do" x="40" y="86">✓ DO</text>
+  <!-- rays from each camera to the subject -->
+  <g class="pg-ray">
+    <line x1="215" y1="211" x2="135" y2="115"/>
+    <line x1="178" y1="232" x2="135" y2="115"/>
+    <line x1="135" y1="240" x2="135" y2="115"/>
+    <line x1="92" y1="232" x2="135" y2="115"/>
+    <line x1="55" y1="211" x2="135" y2="115"/>
+  </g>
+  <rect class="pg-subject" x="117" y="97" width="36" height="36" rx="3"/>
+  <path class="pg-arc" d="M 61 222 A 125 125 0 0 0 209 222" marker-end="url(#pg-arrow-g)"/>
+  <g class="pg-good">
+    <circle cx="215" cy="211" r="7"/>
+    <circle cx="178" cy="232" r="7"/>
+    <circle cx="135" cy="240" r="7"/>
+    <circle cx="92" cy="232" r="7"/>
+    <circle cx="55" cy="211" r="7"/>
+  </g>
+  <text class="pg-cap" x="135" y="268" text-anchor="middle">walk an arc around it</text>
+  <text class="pg-dim" x="135" y="286" text-anchor="middle">each step ≥ 1/10 of the distance</text>
+
+  <text class="pg-dont" x="260" y="86">✗ DON'T</text>
+  <g class="pg-ray">
+    <line x1="355" y1="232" x2="292" y2="128"/>
+    <line x1="355" y1="232" x2="355" y2="112"/>
+    <line x1="355" y1="232" x2="418" y2="128"/>
+  </g>
+  <rect class="pg-subject" x="337" y="97" width="36" height="36" rx="3"/>
+  <path d="M 330 214 A 30 30 0 0 1 380 214" fill="none" stroke="#ef6461" stroke-width="1.5" marker-end="url(#pg-arrow-r)"/>
+  <g class="pg-bad">
+    <circle cx="351" cy="234" r="7" opacity=".55"/>
+    <circle cx="359" cy="234" r="7" opacity=".55"/>
+    <circle cx="355" cy="238" r="7"/>
+  </g>
+  <text class="pg-cap" x="355" y="268" text-anchor="middle">turning on one spot</text>
+  <text class="pg-dim" x="355" y="286" text-anchor="middle">a panorama: no depth at all</text>
+
+  <!-- ============ 2. Overlap and chain ============ -->
+  <rect class="pg-panel" x="490" y="20" width="450" height="280" rx="10"/>
+  <text x="510" y="52"><tspan class="pg-num">2 </tspan><tspan class="pg-h">Overlap and share points</tspan></text>
+
+  <!-- three neighbouring photos, each overlapping the last by ~60% -->
+  <rect x="580" y="84" width="150" height="100" rx="4" fill="#5a9cff" fill-opacity=".10" stroke="#5a9cff" stroke-width="1.5"/>
+  <rect x="640" y="92" width="150" height="100" rx="4" fill="#b78cff" fill-opacity=".10" stroke="#b78cff" stroke-width="1.5"/>
+  <rect x="700" y="100" width="150" height="100" rx="4" fill="#3fc6c6" fill-opacity=".10" stroke="#3fc6c6" stroke-width="1.5"/>
+  <text class="pg-dim" x="600" y="104">photo 1</text>
+  <text class="pg-dim" x="800" y="216" text-anchor="middle">photo 3</text>
+  <!-- the ~60% bracket over photos 1 and 2 -->
+  <path d="M 640 76 L 640 70 L 730 70 L 730 76" fill="none" stroke="#e4e7ec" stroke-width="1.2"/>
+  <text class="pg-cap" x="738" y="75">≈ 60% overlap</text>
+  <!-- tie points: unique features seen in 2-3 photos -->
+  <g fill="#e5a53f" stroke="#15171b" stroke-width="1.5">
+    <circle cx="656" cy="118" r="5.5"/>
+    <circle cx="668" cy="168" r="5.5"/>
+    <circle cx="690" cy="140" r="5.5"/>
+    <circle cx="714" cy="122" r="5.5"/>
+    <circle cx="720" cy="176" r="5.5"/>
+    <circle cx="752" cy="112" r="5.5"/>
+    <circle cx="766" cy="152" r="5.5"/>
+    <circle cx="778" cy="182" r="5.5"/>
+  </g>
+  <circle cx="527" cy="226" r="5.5" fill="#e5a53f"/>
+  <text class="pg-cap" x="540" y="231">4+ shared, unique points per neighbour</text>
+
+  <!-- chain: one unbroken path, and an orphan group -->
+  <g stroke="#43c47c" stroke-width="2">
+    <line x1="531" y1="262" x2="571" y2="262"/>
+    <line x1="589" y1="262" x2="629" y2="262"/>
+    <line x1="647" y1="262" x2="687" y2="262"/>
+  </g>
+  <g fill="#2c323c" stroke="#43c47c" stroke-width="1.5">
+    <rect x="513" y="253" width="18" height="18" rx="3"/>
+    <rect x="571" y="253" width="18" height="18" rx="3"/>
+    <rect x="629" y="253" width="18" height="18" rx="3"/>
+    <rect x="687" y="253" width="18" height="18" rx="3"/>
+  </g>
+  <line x1="705" y1="262" x2="815" y2="262" stroke="#ef6461" stroke-width="2" stroke-dasharray="4 5"/>
+  <text x="760" y="257" text-anchor="middle" class="pg-dont">✗</text>
+  <line x1="833" y1="262" x2="873" y2="262" stroke="#969ca8" stroke-width="2"/>
+  <g fill="#2c323c" stroke="#ef6461" stroke-width="1.5">
+    <rect x="815" y="253" width="18" height="18" rx="3"/>
+    <rect x="873" y="253" width="18" height="18" rx="3"/>
+  </g>
+  <text class="pg-dim" x="609" y="290" text-anchor="middle">one unbroken chain</text>
+  <text class="pg-dim" x="853" y="290" text-anchor="middle">shares nothing: can't join</text>
+
+  <!-- ============ 3. Edges on two axes ============ -->
+  <rect class="pg-panel" x="20" y="320" width="450" height="280" rx="10"/>
+  <text x="40" y="352"><tspan class="pg-num">3 </tspan><tspan class="pg-h">Long edges on two axes</tspan></text>
+  <line class="pg-split" x1="245" y1="372" x2="245" y2="588"/>
+
+  <text class="pg-do" x="40" y="386">✓ CORNER-ON</text>
+  <!-- convergence: the dashed extensions run off toward each vanishing point -->
+  <g stroke-width="1.2" stroke-dasharray="4 4" fill="none">
+    <line x1="70" y1="410" x2="34" y2="418" stroke="#e5a53f"/>
+    <line x1="70" y1="490" x2="34" y2="479" stroke="#e5a53f"/>
+    <line x1="200" y1="410" x2="236" y2="418" stroke="#5a9cff"/>
+    <line x1="200" y1="490" x2="236" y2="479" stroke="#5a9cff"/>
+  </g>
+  <!-- a box seen corner-on -->
+  <polygon points="135,395 70,410 70,490 135,515" fill="#2c323c" stroke="none"/>
+  <polygon points="135,395 200,410 200,490 135,515" fill="#262b33" stroke="none"/>
+  <g stroke-width="2.5" stroke-linecap="round">
+    <line x1="135" y1="395" x2="70" y2="410" stroke="#e5a53f"/>
+    <line x1="135" y1="515" x2="70" y2="490" stroke="#e5a53f"/>
+    <line x1="135" y1="395" x2="200" y2="410" stroke="#5a9cff"/>
+    <line x1="135" y1="515" x2="200" y2="490" stroke="#5a9cff"/>
+    <line x1="135" y1="395" x2="135" y2="515" stroke="#43c47c"/>
+    <line x1="70" y1="410" x2="70" y2="490" stroke="#43c47c"/>
+    <line x1="200" y1="410" x2="200" y2="490" stroke="#43c47c"/>
+  </g>
+  <text class="pg-cap" x="135" y="560" text-anchor="middle">both sides visibly converge</text>
+  <text class="pg-dim" x="135" y="578" text-anchor="middle">2+ long lines on 2+ axes, every photo</text>
+
+  <text class="pg-dont" x="260" y="386">✗ SQUARE-ON</text>
+  <rect x="290" y="410" width="130" height="100" fill="#2c323c"/>
+  <g stroke="#ef6461" stroke-width="2.5" stroke-linecap="round">
+    <line x1="290" y1="410" x2="420" y2="410"/>
+    <line x1="290" y1="510" x2="420" y2="510"/>
+  </g>
+  <g stroke="#ef6461" stroke-width="1.2" stroke-dasharray="4 4">
+    <line x1="268" y1="410" x2="290" y2="410"/>
+    <line x1="420" y1="410" x2="448" y2="410"/>
+    <line x1="268" y1="510" x2="290" y2="510"/>
+    <line x1="420" y1="510" x2="448" y2="510"/>
+  </g>
+  <g stroke="#969ca8" stroke-width="1.5">
+    <line x1="290" y1="410" x2="290" y2="510"/>
+    <line x1="420" y1="410" x2="420" y2="510"/>
+  </g>
+  <text class="pg-cap" x="355" y="560" text-anchor="middle">lines stay parallel, never meet</text>
+  <text class="pg-dim" x="355" y="578" text-anchor="middle">focal length can't be measured</text>
+
+  <!-- ============ 4. One lens ============ -->
+  <rect class="pg-panel" x="490" y="320" width="450" height="280" rx="10"/>
+  <text x="510" y="352"><tspan class="pg-num">4 </tspan><tspan class="pg-h">One camera, one lens, no zoom</tspan></text>
+  <line class="pg-split" x1="715" y1="372" x2="715" y2="588"/>
+
+  <text class="pg-do" x="510" y="386">✓ DO</text>
+  <!-- phone with the lens picker on 1x -->
+  <rect x="562" y="400" width="96" height="140" rx="14" fill="#23272f" stroke="#e4e7ec" stroke-width="1.5"/>
+  <rect x="571" y="412" width="78" height="96" rx="4" fill="#2c323c"/>
+  <rect x="574" y="514" width="72" height="18" rx="9" fill="#15171b"/>
+  <text class="pg-dim" x="587" y="527" text-anchor="middle" style="font-size:10px">.5</text>
+  <circle cx="610" cy="523" r="10" fill="#43c47c"/>
+  <text x="610" y="527" text-anchor="middle" font-size="10" font-weight="700" fill="#15171b">1×</text>
+  <text class="pg-dim" x="633" y="527" text-anchor="middle" style="font-size:10px">3</text>
+  <!-- padlock -->
+  <rect x="664" y="455" width="22" height="17" rx="3" fill="#43c47c"/>
+  <path d="M 668 455 L 668 449 A 7 7 0 0 1 682 449 L 682 455" fill="none" stroke="#43c47c" stroke-width="2.5"/>
+  <text class="pg-cap" x="610" y="560" text-anchor="middle">pick one lens, stay on it</text>
+  <text class="pg-dim" x="610" y="578" text-anchor="middle">all photos share one focal length</text>
+
+  <text class="pg-dont" x="730" y="386">✗ DON'T</text>
+  <rect x="780" y="400" width="96" height="140" rx="14" fill="#23272f" stroke="#e4e7ec" stroke-width="1.5"/>
+  <rect x="789" y="412" width="78" height="96" rx="4" fill="#2c323c"/>
+  <!-- pinch gesture -->
+  <line x1="815" y1="473" x2="799" y2="489" stroke="#ef6461" stroke-width="2" marker-end="url(#pg-arrow-r)"/>
+  <line x1="841" y1="447" x2="857" y2="431" stroke="#ef6461" stroke-width="2" marker-end="url(#pg-arrow-r)"/>
+  <circle cx="819" cy="469" r="6" fill="#ef6461" opacity=".6"/>
+  <circle cx="837" cy="451" r="6" fill="#ef6461" opacity=".6"/>
+  <rect x="808" y="514" width="40" height="18" rx="9" fill="#ef6461"/>
+  <text x="828" y="527" text-anchor="middle" font-size="10" font-weight="700" fill="#15171b">2.4×</text>
+  <text class="pg-cap" x="828" y="560" text-anchor="middle">pinch-zoom or lens switching</text>
+  <text class="pg-dim" x="828" y="578" text-anchor="middle">every zoom is a new focal length</text>
+
+  <!-- ============ quick reminders ============ -->
+  <rect class="pg-chip" x="20" y="620" width="293" height="60" rx="10"/>
+  <rect class="pg-chip" x="333" y="620" width="294" height="60" rx="10"/>
+  <rect class="pg-chip" x="647" y="620" width="293" height="60" rx="10"/>
+
+  <!-- file icon -->
+  <path d="M 40 634 L 56 634 L 64 642 L 64 666 L 40 666 Z" fill="none" stroke="#5a9cff" stroke-width="1.8"/>
+  <path d="M 56 634 L 56 642 L 64 642" fill="none" stroke="#5a9cff" stroke-width="1.8"/>
+  <text class="pg-h2" x="78" y="646">Keep the original files</text>
+  <text class="pg-dim" x="78" y="664">no crops, edits or messaging apps</text>
+
+  <!-- focus / sharpness icon -->
+  <circle cx="365" cy="650" r="13" fill="none" stroke="#5a9cff" stroke-width="1.8"/>
+  <circle cx="365" cy="650" r="4" fill="#5a9cff"/>
+  <g stroke="#5a9cff" stroke-width="1.8">
+    <line x1="365" y1="631" x2="365" y2="636"/>
+    <line x1="365" y1="664" x2="365" y2="669"/>
+    <line x1="346" y1="650" x2="351" y2="650"/>
+    <line x1="379" y1="650" x2="384" y2="650"/>
+  </g>
+  <text class="pg-h2" x="396" y="646">Sharp, well-lit corners</text>
+  <text class="pg-dim" x="396" y="664">nothing in the scene moves</text>
+
+  <!-- tape measure icon -->
+  <rect x="664" y="642" width="34" height="14" rx="2" fill="none" stroke="#5a9cff" stroke-width="1.8"/>
+  <g stroke="#5a9cff" stroke-width="1.5">
+    <line x1="671" y1="642" x2="671" y2="648"/>
+    <line x1="678" y1="642" x2="678" y2="651"/>
+    <line x1="685" y1="642" x2="685" y2="648"/>
+    <line x1="692" y1="642" x2="692" y2="651"/>
+  </g>
+  <text class="pg-h2" x="710" y="646">Measure one long distance</text>
+  <text class="pg-dim" x="710" y="664">or include a known object, for scale</text>
+</svg>

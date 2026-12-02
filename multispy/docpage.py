@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # route name -> file on disk
 DOCS = {
     "tutorial": ("TUTORIAL.md", "Tutorial"),
+    "photos": ("PHOTOS.md", "Shooting photos"),
     "readme": ("README.md", "Reference"),
 }
 
@@ -30,6 +31,7 @@ DOCS = {
 LINK_MAP = {
     "readme.md": "/docs/readme",
     "tutorial.md": "/docs/tutorial",
+    "photos.md": "/docs/photos",
 }
 
 
@@ -80,6 +82,17 @@ class Heading:
     anchor: str
 
 
+def _figure(alt: str, src: str) -> str:
+    """An SVG under the repo root, inlined; anything else, an <img> as written."""
+    path = (ROOT / src).resolve()
+    if src.lower().endswith(".svg") and path.is_relative_to(ROOT) and path.is_file():
+        svg = path.read_text(encoding="utf-8")
+        svg = re.sub(r"^\s*<\?xml[^>]*\?>\s*", "", svg)
+        return f'<figure class="docfig">{svg}</figure>'
+    return (f'<figure class="docfig"><img src="{html.escape(src, quote=True)}" '
+            f'alt="{html.escape(alt, quote=True)}"></figure>')
+
+
 def render_markdown(src: str) -> tuple[str, list[Heading]]:
     """Markdown subset -> (html, headings) for building a contents sidebar."""
     lines = src.replace("\r\n", "\n").split("\n")
@@ -122,6 +135,16 @@ def render_markdown(src: str) -> tuple[str, list[Heading]]:
         if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", stripped):
             close_list(list_stack)
             out.append("<hr>")
+            i += 1
+            continue
+
+        # an image on a line of its own. An SVG from the repo is inlined, so the
+        # page stays one self-contained file for the server and the static build
+        # alike, and the same Markdown still shows the image on GitHub.
+        m = re.fullmatch(r"!\[([^\]]*)\]\(([^)\s]+)\)", stripped)
+        if m:
+            close_list(list_stack)
+            out.append(_figure(m.group(1), m.group(2)))
             i += 1
             continue
 
@@ -232,6 +255,8 @@ PAGE = """<!doctype html>
     --text:#e4e7ec; --dim:#969ca8; --accent:#5a9cff; --good:#43c47c; --warn:#e5a53f;
   }}
   *{{box-sizing:border-box}}
+  figure.docfig{{margin:18px 0 26px}}
+  figure.docfig svg,figure.docfig img{{display:block;width:100%;height:auto}}
   html,body{{margin:0;height:100%}}
   body{{background:var(--bg);color:var(--text);
     font:15px/1.65 "Segoe UI",system-ui,-apple-system,sans-serif}}
@@ -298,6 +323,7 @@ PAGE = """<!doctype html>
   <div class="brand">MultiSpy<span>{title}</span></div>
   <nav>
     <a href="/docs/tutorial"{tut_on}>Tutorial</a>
+    <a href="/docs/photos"{pho_on}>Shooting photos</a>
     <a href="/docs/readme"{ref_on}>Reference</a>
     <a href="/">&larr; Back to app</a>
   </nav>
@@ -350,5 +376,6 @@ def render_page(name: str) -> str | None:
         body=body,
         toc=toc,
         tut_on=' class="on"' if name == "tutorial" else "",
+        pho_on=' class="on"' if name == "photos" else "",
         ref_on=' class="on"' if name == "readme" else "",
     )

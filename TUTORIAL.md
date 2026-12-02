@@ -457,7 +457,9 @@ one.**
 
 ## Shooting your own photos
 
-What the method needs, in rough order of importance:
+The full guide, with step distances, overlap targets and a checklist to run
+before you leave the site, is [Shooting photos](PHOTOS.md). The essentials, in
+rough order of importance:
 
 - **Man-made structure with visible parallel edges.** Buildings, rooms,
   furniture, equipment. This is non-negotiable — the whole rotation stage comes
