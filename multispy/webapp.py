@@ -945,13 +945,34 @@ class Workspace:
                 models = root / models
 
             def mesh_for(part: str) -> str | None:
-                found = models / f"{part}.stl"
-                if found.exists():
-                    return str(found)
-                for suffix in (".obj", ".ply"):
-                    alt = models / f"{part}{suffix}"
-                    if alt.exists():
-                        return str(alt)
+                # A model the project already holds counts, whatever folder it
+                # came from, and is looked at before the directory. The browser
+                # build has no projects/<name>/models to glob -- a model gets
+                # there by being dropped on the canvas, and lands in the
+                # workspace as a template -- so searching a directory alone made
+                # this route answer "no model file for 917-4008" to someone
+                # looking at 917-4008 in their own Known objects list. Matched
+                # on the file's stem, because that is the one name the user did
+                # not choose: a template can be renamed, a mesh file keeps the
+                # part number it was exported under.
+                want = part.strip().lower()
+                for tpl in project.templates.values():
+                    # through resolve_mesh_path, because a template stores its
+                    # mesh as "models/917-4012.stl" relative to the project
+                    # file. Testing that string directly resolves it against
+                    # the process working directory instead, which is the
+                    # project folder on the desktop by luck and "/" in Pyodide
+                    # by design -- so the check passed locally and failed in
+                    # the browser, the one build that needs it.
+                    resolved = project.resolve_mesh_path(tpl)
+                    if (resolved is not None
+                            and resolved.stem.strip().lower() == want
+                            and resolved.exists()):
+                        return str(resolved)
+                for suffix in (".stl", ".obj", ".ply"):
+                    found = models / f"{part}{suffix}"
+                    if found.exists():
+                        return str(found)
                 return None
 
             include = tuple(body.get("include") or (sensors.CONSISTENT, sensors.EDGE))

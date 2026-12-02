@@ -68,6 +68,13 @@ const state = {
   showModels: true,
   partFit: null,       // the latest fit report, which outlives one solve
   partPlacement: null,
+  // what the last sensor-array build said about itself, shown in the Known
+  // objects panel. Outlives the build the way partFit outlives a solve: the
+  // caveats it carries -- which CAD convention was measured, which sensors the
+  // file convicted, how many calibration sessions are mixed into the shape --
+  // apply to the body for as long as it is in the project, not for the second
+  // the status strip holds one line.
+  arrayBuild: null,
   refine: null,        // the latest edge-alignment outcomes, per image
   planeDraw: null,     // {id, idx} while a surface's corners are being clicked
   /* The mark a right-click has just removed, as {point, image}. The click that
@@ -964,6 +971,12 @@ function projectPayload() {
 function adopt(data) {
   state.viewpoints = null;   // new poses, so the apportionment above them is void
   state.cadCheck = null;   // and the bodies-vs-photographs verdict with it
+  // A build report belongs to the project it was built in. Switching projects
+  // would otherwise leave the last one's convicted serials sitting under a
+  // Known objects panel that no longer contains that array.
+  if (state.project && data.project && state.project.name !== data.project.name) {
+    state.arrayBuild = null;
+  }
   state.project = data.project;
   state.meta = data.project._images_meta || {};
   state.modelMeta = data.project._models_meta || {};
@@ -5828,6 +5841,54 @@ async function importCalibration(file) {
  * kept out and why, which model files were missing, and what the import
  * assumed about the sensor CAD's own axes. A line saying "12 sensors placed"
  * would hide all of it. */
+/** The one line the status strip gets. Everything else goes in the panel.
+ *
+ *  A build that produced nothing says which CAD is missing rather than "see
+ *  the messages above", because there is nothing above: the strip holds one
+ *  line and the next write replaces it. Missing models are much the commonest
+ *  way for this to come back empty -- the browser build starts with no models
+ *  at all -- and naming them is the difference between a dead end and a next
+ *  step. */
+function arraySummary(build, install) {
+  if (install.ok) {
+    return `${build.n_members} sensor(s) welded into one body spanning `
+         + `${Math.round(build.span)} ${state.project.nominal_units || 'mm'}`;
+  }
+  const missing = build.missing_models || [];
+  if (missing.length) {
+    return `nothing was welded — this project has no CAD for ${missing.join(', ')}`;
+  }
+  return 'nothing was welded — the reasons are under Known objects';
+}
+
+/** The build's own account of itself, kept in the Known objects panel.
+ *
+ *  Which sensors were convicted and why, which CAD convention was measured off
+ *  which models, and the caveats that apply to the pose it produces. These are
+ *  the part of the build worth reading twice, and they used to be written to a
+ *  one-line status strip one after another, where each overwrote the last. */
+function arrayBuildHtml() {
+  const r = state.arrayBuild;
+  if (!r) return '';
+  const build = r.build || {}, install = r.install || {};
+  const missing = build.missing_models || [];
+  let html = '';
+  if (missing.length) {
+    html += `<div class="note bad">No CAD in this project for `
+          + `${escapeHtml(missing.join(', '))}. The array is welded out of the sensor models `
+          + `and matched to the file by part number, so each one has to be here as a model `
+          + `whose file is named for its part number — <code>917-4012.stl</code> — either `
+          + `loaded into the project or sitting in its <code>models/</code> folder.</div>`;
+  }
+  for (const m of (build.messages || []).concat(install.messages || [])) {
+    html += `<div class="note">${escapeHtml(m)}</div>`;
+  }
+  for (const w of (build.warnings || [])) {
+    html += `<div class="note bad">${escapeHtml(w)}</div>`;
+  }
+  return html;
+}
+
 async function buildSensorArray(file) {
   setStatus(`welding ${file.name}…`);
   try {
@@ -5836,15 +5897,17 @@ async function buildSensorArray(file) {
     adopt(data);
     const build = data.build || {};
     const install = data.install || {};
-    for (const w of (build.warnings || [])) setStatus(w, 'warn');
-    for (const m of (build.messages || []).concat(install.messages || [])) setStatus(m);
-    setStatus(
-      install.ok
-        ? `${build.n_members} sensor(s) welded into one body spanning `
-          + `${Math.round(build.span)} ${state.project.nominal_units || 'mm'}`
-        : 'nothing was welded — see the messages above',
-      install.ok ? 'ok' : 'warn');
+    /* Kept, not flashed. setStatus writes one line and the next call
+     * overwrites it, so looping the messages through it showed only whichever
+     * happened to be last -- and the last was "nothing was welded, see the
+     * messages above", pointing at a log this app does not have. The build's
+     * own account of itself is the valuable part of running it: which sensors
+     * were convicted and why, which CAD convention it measured, which caveats
+     * apply to the result. It goes in the panel and stays there. */
+    state.arrayBuild = { build, install };
+    setStatus(arraySummary(build, install), install.ok ? 'ok' : 'warn');
   } catch (err) {
+    state.arrayBuild = null;
     setStatus(`could not build the array: ${err.message || err}`, 'warn');
   }
   renderPanels();
@@ -6080,9 +6143,11 @@ function renderObjectsPanel() {
   html += `<div class="row"><span class="k">calibration</span>`
         +   `<button class="smallbtn" id="buildarray">build sensor array…</button></div>`
         + `<div class="note">Welds every sensor the file does not convict into one rigid body, `
-        + `in part coordinates, with its CAD taken from <code>models/</code> by part number. `
+        + `in part coordinates, with its CAD matched by part number — from the models this `
+        + `project already holds, or from its <code>models/</code> folder. `
         + `One placement puts all of them, and the body's pose is the transform between part `
-        + `space and this reconstruction.</div>`;
+        + `space and this reconstruction.</div>`
+        + arrayBuildHtml();
 
   if (!tpls.length) {
     html += `<div class="empty">No models yet. Add a CAD model of an object whose real size you `

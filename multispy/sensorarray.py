@@ -390,6 +390,15 @@ class ArrayBuild:
     measured_parts: list[str] = field(default_factory=list)
     """Part numbers whose frame came from :data:`MEASURED_FRAMES` rather than
     from the caller or from a quarter turn."""
+    missing_models: list[str] = field(default_factory=list)
+    """Part numbers no model could be found for, in file order.
+
+    Kept apart from :attr:`skipped`, which is keyed by serial and holds the
+    sentence a person reads. This is the short list a caller can act on --
+    offer the file picker, name the three models to load -- without parsing
+    those sentences back. The commonest way for this build to produce nothing
+    is a project that simply has not got the sensor CAD in it yet, and that is
+    a different situation from a file full of convicted sensors."""
     messages: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -406,6 +415,7 @@ class ArrayBuild:
             "n_anchors": len(self.anchors),
             "members": [m.to_dict() for m in self.members],
             "skipped": dict(self.skipped),
+            "missing_models": list(self.missing_models),
             "depth_axis": int(self.depth_axis),
             "roll": int(self.roll),
             "aim_sign": float(self.aim_sign),
@@ -499,6 +509,8 @@ def build_array(
         path = mesh_for(part)
         if not path:
             out.skipped[claim.serial] = f"no model file for part number {part!r}"
+            if part not in out.missing_models:
+                out.missing_models.append(part)
             continue
         if part not in cache:
             try:
