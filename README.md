@@ -948,6 +948,89 @@ Four limits, all of them real on this cell:
 **Residuals** draws observed → reprojected vectors at **×10**, since a good fit
 is otherwise invisible.
 
+### The whole calibration as one body
+
+Everything above treats each sensor as a separate claim, which is right for
+judging the file and wrong for using it. Fifteen sensors imported as fifteen
+bodies are fifteen poses to mark and fit, each needing three anchors in two
+photographs before it is determined at all; on the rear-module cell that came to
+28 bodies and 582 anchor marks, and the bodies were still the least reliable
+thing in the project.
+
+The sensors are bolted to one steel structure. So **Build sensor array** welds
+them into a single mesh and places it as one known object — 12 bodies spanning
+2.9 m on that cell. Three anchors anywhere on it now fix all six degrees of
+freedom, and they are three marks on a three-metre body instead of a
+340 mm one. On the synthetic cell in `tests/test_sensorarray.py`, with 1 px of
+mark noise and three marks either way, the worst pose error over six seeds is
+**1.365°** for three marks on one sensor and **0.118°** for three spread across
+the array — the lever, not the arithmetic.
+
+**Its local coordinates are the part's coordinates.** That is the whole trick: a
+vertex of the array sits at the millimetres the calibration file names, so the
+instance's pose *is* the transform from part space into the reconstruction, and
+its inverse is where the photographs sit in part space. Nothing computes that
+figure from the cameras and the nominals together — it is read off one rigid
+pose, so there is one thing to be wrong and it is visible in a photograph.
+
+Two things about the sensor CAD were measured rather than assumed, and both had
+been open questions:
+
+| | |
+|---|---|
+| **the model's origin is the field-of-view centre** | 917-4007 and 917-4008 occupy local z from −568.2 to −400.0 against a declared standoff of 400, and 917-4012 from −768.2 to −600.0 against 600. The body's near face is at exactly minus the standoff on all three, missing by 0.01 mm and beating the next of the six axis directions by over 43,000×. So the standoff is already in the geometry and must not be applied again — doing so puts every body two standoffs from the part. `measure_sight_line` checks this per model and says which convention it found. |
+| **the model frame is not a quarter turn** | Composing it from the model's sight line and the file's depth axis assumes the CAD axes are a signed permutation of the calibration's. They are not: measured from `rearmod3`'s hand-fitted bodies — seven sensors matched to a body by field-of-view centre, so the matching used positions only and could not assume the answer — the frame is a 180° turn with a further 22° on top, and the seven agree on it to 6.2°. Drawn over a photograph the composed frame is visibly close and visibly not right. |
+
+The second of those inherits whatever is wrong with hand-fitted orientation,
+which is the weakest channel in this program — a 170 mm body at four metres
+turns a millimetre of position error into degrees. It is used because it
+demonstrably draws better, not because it is exact; `measure_model_frame` will
+re-measure it against any project whose bodies are better fitted.
+
+One more thing the file gets wrong on this export: the depth axis. The
+field-of-view extents vote for the X row of the direction cosines, and the
+photographs say Z — the direction from a fitted sensor body to its own declared
+field-of-view centre sits 6–11° off the Z row and 90–100° off the X row. It only
+affects a composed frame, and the import says so rather than quietly picking.
+
+**Who is allowed in.** Only the sensors the field-of-view check did not convict.
+A rigid body cannot flex, so a sensor the file puts half a metre out does not
+stand out — it drags the whole array's pose, which is the one number this is
+for. The three sensors from the 2015 session on the rear-module cell are listed
+with their reasons instead of welded in.
+
+**Its marks stay out of the solve** unless you say otherwise. A marked body is
+normally evidence about where the cameras are, but this body's shape came out of
+the document being tested: if it is allowed to move the cameras and then judged
+by how well it matches them, it has been fitted to itself. So the marks place the
+array against the cameras the photographs already produced, and cannot reach
+back.
+
+**What the fit reports is who disagreed**, not the rms. A rigid fit absorbs a
+bad sensor into the pose and reports a slightly worse number; so residuals are
+grouped by serial and whole sensors are culled, the way `_reweight_instances`
+culls whole bodies. On the synthetic cell a sensor whose transform is 80 mm out
+— small enough that the field-of-view check calls it consistent — is named by
+serial rather than averaged away.
+
+Headless:
+
+```
+python -m multispy array <project> <calibration.txt> --models <dir> --fit
+```
+
+`--dry-run` reports and writes nothing, `--compose-frame` and `--roll` use a
+quarter turn instead of the measured frame, `--measure-frame` re-measures it
+from this project's own bodies, and `--trust-file` welds in the convicted
+sensors too, which is worth doing exactly once to see what they do to the pose.
+
+The limits worth stating: the array is rigid in steel but not in the file, since
+every sensor in it was calibrated on a different day, and a session calibrated
+against a part sitting 412 mm out writes that error into the array's *shape* and
+not only its position. A poor fit is therefore not evidence that the photographs
+are wrong. And the pose says where the photographs sit relative to the
+calibration file, which differs from the part by whatever the file gets wrong.
+
 ---
 
 ## Exports
@@ -1333,6 +1416,7 @@ for.
 .venv\Scripts\python.exe tests\test_cameragroups.py
 .venv\Scripts\python.exe tests\test_rotationpair.py
 .venv\Scripts\python.exe tests\test_muting.py
+.venv\Scripts\python.exe tests\test_sensorarray.py
 ```
 
 `test_synthetic` builds a Manhattan-world scene with known ground truth,
@@ -1381,7 +1465,20 @@ floating-point noise with one whose marks were actually deleted. It also checks
 a muted body is still placed, that muting never loses a placement voting would
 have kept, and that the state is named in every report that carries it.
 
-All four are pytest-compatible and all four run standalone.
+`test_sensorarray` covers welding a calibration file into one body. It builds a
+synthetic six-sensor cell with ground truth, because the question is not whether
+the file parses but whether the pose that comes out means what the module says.
+Four things it pins: the model's origin is *measured* to be the field-of-view
+centre and a model drawn about its body instead is told apart (the two differ by
+a standoff, which is most of the gap between neighbouring sensors); the array's
+local coordinates are the file's own millimetres, checked against the export
+rather than against another of our numbers; a sensor 80 mm out — small enough
+that the field-of-view check calls it consistent — is **named by serial** instead
+of being absorbed into the pose; and the lever is real, with three marks spread
+across the array beating three on one sensor by 1.365° to 0.118° of pose error
+over six noise seeds.
+
+All of them are pytest-compatible and all of them run standalone.
 
 ---
 

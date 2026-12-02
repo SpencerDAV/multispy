@@ -1,0 +1,469 @@
+"""Welding a calibration file into one rigid body, and what that buys.
+
+The scene is a synthetic measurement cell: six sensors spread over 2.5 metres,
+their models drawn about their own field-of-view centres the way the real
+Perceptron CAD is, and four cameras around them. Synthetic because the question
+here is not "does this parse" -- ``test_sensors`` covers the file -- but "does
+the pose that comes out mean what the module says it means", and that needs a
+ground truth to compare against.
+
+What these tests defend:
+
+* **The model's origin is measured, not assumed.** The whole placement turns on
+  whether the STL is drawn about its body or about the point it measures, and
+  the two differ by a standoff -- 400 to 600 mm, which is most of the distance
+  between neighbouring sensors. A test puts a model of each kind through
+  :func:`measure_sight_line` and insists it tells them apart and says which.
+* **Local coordinates are part coordinates.** That is what makes the array's
+  pose the transform the feature exists to report, so a test reads a vertex back
+  out and checks it against the file's own numbers.
+* **A bad sensor is named, not absorbed.** A rigid body has nowhere to put a
+  disagreement except the pose, so the failure this module could quietly have is
+  a clean-looking fit dragged 30 mm sideways by one wrong transform. The test
+  shifts one sensor by 150 mm and insists the fit culls *that serial*.
+* **The lever is the point.** Three marks on a 2.5 m array have to beat three
+  marks on a 340 mm sensor by a wide margin on the same pixel noise, or the
+  array is just a convenience.
+
+Run directly for a readable report::
+
+    .venv\\Scripts\\python.exe tests\\test_sensorarray.py
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from multispy.calibfile import read_export
+from multispy.geometry import Intrinsics, project as project_points
+from multispy.mesh import Mesh, load_mesh
+from multispy.project import CameraGroup, ImageView, Project, TiePoint, anchor_key
+from multispy.sensorarray import (
+    ARRAY_INSTANCE,
+    ARRAY_TEMPLATE,
+    build_array,
+    fit_from_anchors,
+    install,
+    locate,
+    measure_model_frame,
+    measure_sight_line,
+    write_stl,
+)
+from multispy.sensors import CONSISTENT, SUSPECT, diagnose
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_sensors import Cell  # noqa: E402  (fixture reuse, house convention)
+
+TOL, WARN = 10.0, 50.0
+LEVER: dict[str, float] = {}
+"""Filled by the lever test so the report can print what it measured."""
+WIDTH, HEIGHT = 4032, 3024
+FOCAL = 2800.0
+
+SENSORS = [
+    ("200001", (4600.0, -600.0, 545.0), 600.0, "TEST-600"),
+    ("200002", (5200.0, -500.0, 520.0), 400.0, "TEST-400"),
+    ("200003", (5800.0, 400.0, 700.0), 600.0, "TEST-600"),
+    ("200004", (6400.0, -450.0, 640.0), 400.0, "TEST-400"),
+    ("200005", (6900.0, 520.0, 610.0), 600.0, "TEST-600"),
+    ("200006", (7100.0, -80.0, 700.0), 400.0, "TEST-400"),
+]
+"""Serial, field-of-view centre in part millimetres, standoff, part number."""
+
+
+# --------------------------------------------------------------------- fixtures
+
+
+def body_mesh(standoff: float, *, about_fov: bool = True) -> Mesh:
+    """A sensor body as the real CAD draws it: a block, a standoff away from the
+    origin along -Z, with the origin at the point the sensor measures.
+
+    ``about_fov=False`` draws the same block about its own centre instead, which
+    is the other convention and the one the standoff has to be applied for.
+    """
+    half = np.array([168.0, 35.0, 84.0])
+    centre = np.array([120.0, 0.0, -(standoff + 84.0)]) if about_fov else np.zeros(3)
+    corners = np.array(
+        [[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)], dtype=float
+    )
+    verts = centre + corners * half
+    faces = np.array(
+        [
+            [0, 1, 3], [0, 3, 2], [4, 7, 5], [4, 6, 7],
+            [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
+            [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3],
+        ],
+        dtype=np.int64,
+    )
+    return Mesh(vertices=verts, faces=faces)
+
+
+def model_dir(tmp: Path, *, about_fov: bool = True) -> Path:
+    out = tmp / "models"
+    out.mkdir(parents=True, exist_ok=True)
+    write_stl(out / "TEST-600.stl", body_mesh(600.0, about_fov=about_fov))
+    write_stl(out / "TEST-400.stl", body_mesh(400.0, about_fov=about_fov))
+    return out
+
+
+def mesh_for(models: Path):
+    def lookup(part: str):
+        found = models / f"{part}.stl"
+        return found if found.exists() else None
+
+    return lookup
+
+
+def export_text(*, shift: dict[str, tuple[float, float, float]] | None = None) -> str:
+    """The six-sensor cell as a calibration export, optionally with one transform moved.
+
+    ``shift`` moves what the file *says* about a sensor's position while leaving
+    the feature it measures where it is -- which is the fault this whole family
+    of tools is about, and is not the same as moving the sensor.
+    """
+    cell = Cell()
+    shift = shift or {}
+    for serial, cfov, standoff, part in SENSORS:
+        cell.sensor(
+            serial,
+            np.array(cfov, dtype=float),
+            standoff=standoff,
+            part=part,
+            aim=np.array([0.0, 0.0, -1.0]),
+            date="1/2/2020 9:00:00 AM",
+            shift=shift.get(serial),
+        )
+    return cell.text()
+
+
+def built(tmp: Path, **kwargs):
+    text = kwargs.pop("text", None) or export_text()
+    imported = read_export(text)
+    report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+    kwargs.setdefault("depth_axis", 0)
+    kwargs.setdefault("use_measured_frames", False)
+    return imported, report, build_array(
+        imported.sensors, report, mesh_for=mesh_for(model_dir(tmp)), **kwargs
+    )
+
+
+def cameras() -> list[tuple[np.ndarray, np.ndarray]]:
+    """Four cameras around the cell, in part metres, world-to-camera."""
+    centre = np.array([5.9, 0.0, 0.6])
+    out = []
+    for az in (-50.0, -15.0, 20.0, 60.0):
+        a = math.radians(az)
+        C = centre + np.array([2.6 * math.sin(a) - 1.2, 3.4 * math.cos(a), 1.6])
+        forward = centre - C
+        forward /= np.linalg.norm(forward)
+        right = np.cross(forward, np.array([0.0, 0.0, 1.0]))
+        right /= np.linalg.norm(right)
+        down = np.cross(forward, right)
+        R = np.vstack([right, down, forward])
+        out.append((R, -R @ C))
+    return out
+
+
+def scene(tmp: Path, *, pose=None, marks_from=None, noise_px: float = 0.0, seed: int = 3,
+          only: list[str] | None = None, **kwargs):
+    """A project holding the array, with its anchors marked in four photographs.
+
+    ``pose`` is the true (R, t) taking part space into the world. ``marks_from``
+    is the build the *marks* are generated from, which is how a filed array that
+    disagrees with reality gets tested: the project carries one array and the
+    photographs show another.
+    """
+    rng = np.random.default_rng(seed)
+    imported, report, build = built(tmp, **kwargs)
+    project = Project(name="cell", nominal_units="mm", nominal_scale=0.001)
+    project.path = tmp / "cell.multispy"
+    project.groups["cam0"] = CameraGroup(id="cam0", f=FOCAL)
+    # Three nominals so the project is in part space: not decoration, since that
+    # is what decides whether the array is dropped at the identity or left for
+    # the user to place.
+    for i, xyz in enumerate(((4500.0, -700.0, 400.0), (7200.0, 650.0, 500.0),
+                             (5900.0, 0.0, 900.0))):
+        point = TiePoint(id=f"d{i}", label=f"datum {i}")
+        point.nominal = list(xyz)
+        project.points.append(point)
+    installed = install(project, build)
+
+    R_true, t_true = pose if pose is not None else (np.eye(3), np.zeros(3))
+    inst = next(o for o in project.instances if o.id == ARRAY_INSTANCE)
+    inst.R, inst.t = np.asarray(R_true, float), np.asarray(t_true, float)
+
+    truth = marks_from if marks_from is not None else build
+    truth_points = {name: np.asarray(xyz, float) * 0.001 for name, xyz in truth.anchors}
+    cam = Intrinsics(f=FOCAL, cx=WIDTH / 2.0, cy=HEIGHT / 2.0)
+    for ci, (R, t) in enumerate(cameras()):
+        image = ImageView(
+            id=f"img{ci}", path=f"photos/{ci}.jpg", width=WIDTH, height=HEIGHT, group="cam0"
+        )
+        image.R, image.t = R, t
+        for name, local in truth_points.items():
+            if only is not None and name not in only:
+                continue
+            world = R_true @ local + t_true
+            uv = project_points(R, t, cam, world[None, :])[0]
+            if not np.isfinite(uv).all():
+                continue
+            if not (0 <= uv[0] < WIDTH and 0 <= uv[1] < HEIGHT):
+                continue
+            if noise_px:
+                uv = uv + rng.normal(0.0, noise_px, 2)
+            image.anchor_obs[anchor_key(ARRAY_INSTANCE, name)] = [float(uv[0]), float(uv[1])]
+        project.images.append(image)
+    return project, build, installed
+
+
+# ------------------------------------------------------------------------ tests
+
+
+def test_the_model_origin_is_measured_to_be_the_fov_centre():
+    sight = measure_sight_line(body_mesh(600.0), 600.0)
+    assert sight.origin_at_fov, "a model drawn about its FOV centre was not recognised"
+    assert sight.axis == 2 and sight.sign > 0, f"sight line came back as {sight.axis}/{sight.sign}"
+    assert sight.error < 1.0, f"missed the declared standoff by {sight.error:.2f} mm"
+    assert sight.decisive and sight.margin > 3.0, f"margin only {sight.margin:.1f}x"
+    assert "standoff" in sight.note
+
+
+def test_a_model_drawn_about_its_body_is_told_apart():
+    sight = measure_sight_line(body_mesh(600.0, about_fov=False), 600.0)
+    assert not sight.origin_at_fov, (
+        "a model drawn about its own body was read as being drawn about the field of view, "
+        "which places every sensor one standoff out"
+    )
+    assert "does not settle" in sight.note
+
+
+def test_the_array_is_welded_in_part_coordinates():
+    with tempfile.TemporaryDirectory() as d:
+        imported, _report, build = built(Path(d))
+        assert build.ok and len(build.members) == len(SENSORS)
+        claims = {c.serial: c for c in imported.sensors}
+        for member in build.members:
+            V = np.asarray(build.mesh.vertices)[member.v0 : member.v1]
+            cfov = np.asarray(claims[member.serial].cfov, float)
+            # the body is a standoff away from the point the file names, and the
+            # mesh is in the file's own coordinates, so this is a direct check
+            # against the export rather than against another of our own numbers
+            reach = float(np.min(np.linalg.norm(V - cfov, axis=1)))
+            standoff = float(claims[member.serial].standoff)
+            assert abs(reach - standoff) < 5.0, (
+                f"{member.serial} sits {reach:.0f} mm from its field-of-view centre, "
+                f"not the declared {standoff:.0f}"
+            )
+        assert build.span > 2000.0, f"span only {build.span:.0f} mm"
+
+
+def test_a_convicted_sensor_is_left_out_and_named():
+    with tempfile.TemporaryDirectory() as d:
+        text = export_text(shift={"200003": (900.0, 0.0, 0.0)})
+        imported, report, build = built(Path(d), text=text)
+        verdict = next(v for v in report.verdicts if v.serial == "200003")
+        assert verdict.verdict == SUSPECT, f"the moved sensor was called {verdict.verdict}"
+        assert "200003" in build.skipped, "a convicted sensor was welded into the array anyway"
+        assert "field of view" in build.skipped["200003"]
+        assert all(m.serial != "200003" for m in build.members)
+
+
+def test_the_array_mesh_round_trips_through_a_file():
+    with tempfile.TemporaryDirectory() as d:
+        _imported, _report, build = built(Path(d))
+        path = write_stl(Path(d) / "array.stl", build.mesh)
+        back = load_mesh(path)
+        assert back.n_faces == build.mesh.n_faces
+        lo_a, hi_a = build.mesh.bounds()
+        lo_b, hi_b = back.bounds()
+        assert np.allclose(lo_a, lo_b, atol=1e-3) and np.allclose(hi_a, hi_b, atol=1e-3)
+
+
+def test_locate_inverts_a_known_pose():
+    angle = math.radians(12.0)
+    R = np.array(
+        [[math.cos(angle), -math.sin(angle), 0.0],
+         [math.sin(angle), math.cos(angle), 0.0],
+         [0.0, 0.0, 1.0]]
+    )
+    t = np.array([0.4, -1.1, 0.25])
+    with tempfile.TemporaryDirectory() as d:
+        project, _build, _installed = scene(Path(d), pose=(R, t))
+        found = locate(project)
+        assert found.ok, found.stage
+        assert abs(found.rotation_deg - 12.0) < 1e-6, found.rotation_deg
+        expected = (-R.T @ t) * 1000.0
+        assert np.allclose(found.world_origin_in_part, expected, atol=1e-6), (
+            f"{found.world_origin_in_part} != {expected.tolist()}"
+        )
+        camera = next(c for c in found.cameras if c["positioned"])
+        assert camera["centre_part"][0] > 0.0
+
+
+def test_the_identity_pose_is_not_reported_as_a_measurement():
+    with tempfile.TemporaryDirectory() as d:
+        project, _build, installed = scene(Path(d))
+        assert installed.pinned
+        found = locate(project)
+        assert found.provenance == "identity"
+        assert any("not an independent measurement" in m for m in found.messages), (
+            "an array dropped at the identity reported its own pose as a finding"
+        )
+
+
+def test_the_marks_are_kept_out_of_the_solve_by_default():
+    with tempfile.TemporaryDirectory() as d:
+        project, _build, _installed = scene(Path(d))
+        inst = next(o for o in project.instances if o.id == ARRAY_INSTANCE)
+        assert inst.anchors_off, (
+            "the array's marks went into the solve, so the calibration is free to move the "
+            "cameras it is about to be judged against"
+        )
+
+
+def test_the_project_round_trips_with_the_array_in_it():
+    with tempfile.TemporaryDirectory() as d:
+        project, build, _installed = scene(Path(d))
+        back = Project.from_dict(project.to_dict(), path=project.path)
+        template = back.templates[ARRAY_TEMPLATE]
+        assert len(template.anchors) == len(build.anchors)
+        assert template.units == "mm" and abs(template.unit_scale - 0.001) < 1e-12
+        assert any(o.id == ARRAY_INSTANCE for o in back.instances)
+
+
+def test_fit_recovers_a_known_pose_from_marks():
+    angle = math.radians(-8.0)
+    R = np.array(
+        [[math.cos(angle), 0.0, math.sin(angle)], [0.0, 1.0, 0.0],
+         [-math.sin(angle), 0.0, math.cos(angle)]]
+    )
+    t = np.array([-0.3, 0.6, 0.15])
+    with tempfile.TemporaryDirectory() as d:
+        project, _build, _installed = scene(Path(d), pose=(R, t), noise_px=0.0)
+        inst = next(o for o in project.instances if o.id == ARRAY_INSTANCE)
+        inst.R, inst.t = np.eye(3), np.zeros(3)      # throw the answer away first
+        fit = fit_from_anchors(project)
+        assert fit.ok, fit.stage
+        assert fit.rms < 1.0, f"{fit.rms:.3f} mm rms on noiseless marks"
+        assert np.allclose(inst.R, R, atol=1e-6) and np.allclose(inst.t, t, atol=1e-6)
+
+
+def test_a_bad_sensor_is_named_rather_than_absorbed():
+    """One sensor's transform is 80 mm out; the photographs show the truth.
+
+    The failure this guards is a rigid fit quietly splitting the difference: the
+    pose moves a little, the rms rises a little, and nothing says which sensor
+    did it.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        _i, _r, truth = built(tmp)
+        filed_text = export_text(shift={"200004": (80.0, 0.0, 0.0)})
+        _fi, filed_report, filed = built(tmp, text=filed_text)
+        verdict = next(v for v in filed_report.verdicts if v.serial == "200004")
+        assert verdict.verdict == CONSISTENT, (
+            "this test needs a sensor the field-of-view test cannot catch -- otherwise it is "
+            "measuring diagnose(), not the array"
+        )
+        assert any(m.serial == "200004" for m in filed.members)
+        project, _filed2, _installed = scene(
+            tmp, text=filed_text, marks_from=truth, noise_px=0.3
+        )
+        fit = fit_from_anchors(project)
+        assert fit.ok, fit.stage
+        assert "200004" in fit.dropped, (
+            f"the 80 mm sensor was absorbed into the pose instead of being named; "
+            f"dropped={fit.dropped}, rms={fit.rms:.1f} mm"
+        )
+        kept = [m for m in fit.members if m.used]
+        assert len(kept) >= 4, f"the cull took too much: only {len(kept)} sensors left"
+        assert max(m.rms for m in kept) < 20.0, "the surviving sensors still disagree"
+
+
+def test_the_array_beats_one_sensor_on_the_same_three_marks():
+    """The lever arm is the whole argument for welding them together."""
+    angle = math.radians(5.0)
+    R = np.array(
+        [[math.cos(angle), -math.sin(angle), 0.0],
+         [math.sin(angle), math.cos(angle), 0.0], [0.0, 0.0, 1.0]]
+    )
+    t = np.array([0.2, -0.4, 0.1])
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        _i, _r, build = built(tmp)
+        by_serial: dict[str, list[str]] = {}
+        for member in build.members:
+            by_serial[member.serial] = list(member.anchors)
+        one_sensor = by_serial["200001"][:3]
+        spread = [by_serial[s][0] for s in ("200001", "200003", "200006")]
+
+        errors = LEVER
+        for label, names in (("one sensor", one_sensor), ("across the array", spread)):
+            worst = 0.0
+            for seed in range(6):
+                project, _b, _ins = scene(
+                    tmp, pose=(R, t), noise_px=1.0, seed=seed, only=names
+                )
+                inst = next(o for o in project.instances if o.id == ARRAY_INSTANCE)
+                inst.R, inst.t = np.eye(3), np.zeros(3)
+                fit = fit_from_anchors(project)
+                if not fit.ok:
+                    continue
+                cos = (float(np.trace(np.asarray(inst.R).T @ R)) - 1.0) / 2.0
+                worst = max(worst, math.degrees(math.acos(max(-1.0, min(1.0, cos)))))
+            errors[label] = worst
+
+        assert errors["across the array"] * 4.0 < errors["one sensor"], (
+            f"three marks spread over the array ({errors['across the array']:.3f} deg) did not "
+            f"beat three on one sensor ({errors['one sensor']:.3f} deg) by 4x -- the lever is "
+            f"the reason this module exists"
+        )
+
+
+def test_measuring_the_frame_needs_bodies_to_measure_against():
+    with tempfile.TemporaryDirectory() as d:
+        imported = read_export(export_text())
+        empty = Project(name="bare", nominal_units="mm", nominal_scale=0.001)
+        empty.path = Path(d) / "bare.multispy"
+        measured = measure_model_frame(empty, imported.sensors)
+        assert measured.pooled is None
+        assert any("no placed bodies" in w for w in measured.warnings)
+
+
+def main() -> int:
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failures = 0
+    for fn in tests:
+        try:
+            fn()
+            print(f"  ok   {fn.__name__}")
+        except AssertionError as exc:
+            failures += 1
+            print(f"  FAIL {fn.__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            failures += 1
+            print(f"  ERR  {fn.__name__}: {type(exc).__name__}: {exc}")
+
+    with tempfile.TemporaryDirectory() as d:
+        _i, report, build = built(Path(d))
+        print()
+        print(f"{len(build.members)} sensor(s) welded, span {build.span:.0f} mm, "
+              f"{build.mesh.n_faces} facets, {len(build.anchors)} anchors")
+        print(f"grade {report.grade(TOL, WARN)}; "
+              f"{sum(1 for v in report.verdicts if v.verdict == CONSISTENT)} consistent")
+    if LEVER:
+        print("worst pose error over 6 seeds at 1 px of mark noise, three marks each:")
+        for label, deg in LEVER.items():
+            print(f"  {label:>18}: {deg:6.3f} deg")
+    return failures
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

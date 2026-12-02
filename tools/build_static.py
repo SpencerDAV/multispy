@@ -53,6 +53,7 @@ PY_MODULES = (
     "sensors",
     "calibfile",
     "sensorcheck",
+    "sensorarray",
     "nominalcheck",
     "viewpoint",
     "cadguard",

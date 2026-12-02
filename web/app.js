@@ -385,12 +385,33 @@ function bringIntoView(inst, im) {
   return true;
 }
 
-/** Depth of a body along this camera's view ray. */
+/** Depth of a body along this camera's view ray, measured to its geometry.
+ *
+ *  To the pivot -- the centre of the model's own bounds -- and not to ``t``.
+ *  The origin of a CAD file is routinely nowhere near the thing it describes:
+ *  an assembly zero, a machine datum, part-space zero on a welded sensor array
+ *  whose sensors are metres away from it. Every gesture here is proportioned
+ *  through this number, so measuring it to the origin made all of them
+ *  misbehave in exactly the cases where the gap is largest:
+ *
+ *    - the depth drag steps multiplicatively, so a 50% step taken on an origin
+ *      20 m away translates the body 10 m -- and a body whose geometry sits at
+ *      3 m goes 7 m behind the camera and vanishes. That is the "it snaps to
+ *      something tiny" the handle was reported for.
+ *    - an origin near the camera plane gives a near-zero depth, the clamp below
+ *      floors it, and the drag appears to do nothing at all.
+ *    - the in-plane drag converts pixels to metres through it, so the body
+ *      fails to track the pointer by the ratio between the two distances.
+ *
+ *  The pivot is the same point the gizmo is drawn at and the same point a turn
+ *  spins about, so after this the whole eye-fit is referred to one place on the
+ *  body rather than three different ones. */
 function bodyDepth(inst, im) {
   const C = cameraCentre(im);
   const fwd = cameraAxes(im).forward;
   if (!C) return null;
-  const d = [0, 1, 2].map((k) => inst.t[k] - C[k]);
+  const P = pivotWorld(inst);
+  const d = [0, 1, 2].map((k) => P[k] - C[k]);
   return d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
 }
 
@@ -401,7 +422,9 @@ function bodyDepth(inst, im) {
 function nudgeInPlane(inst, im, dxPx, dyPx) {
   const g = groupOf(im);
   const depth = bodyDepth(inst, im);
-  if (!g.f || depth === null) return;
+  // A negative depth is a body behind the camera, where the pixel-to-metre
+  // ratio changes sign: the drag would send it the opposite way to the hand.
+  if (!g.f || depth === null || depth <= 0) return;
   const ax = cameraAxes(im);
   const sx = (dxPx * depth) / g.f, sy = (dyPx * depth) / g.f;
   for (let k = 0; k < 3; k++) inst.t[k] += ax.right[k] * sx + ax.down[k] * sy;
@@ -426,8 +449,22 @@ function nudgeInPlane(inst, im, dxPx, dyPx) {
 function nudgeDepth(inst, im, factor) {
   const depth = bodyDepth(inst, im);
   if (depth === null) return;
+  // Behind the camera there is no distance to take a fraction of: the step is
+  // multiplicative, so a negative depth grows the wrong way and the clamp then
+  // slams the body onto the near floor in one frame. Refusing is the honest
+  // answer -- H brings it back in front, and the drag works again from there.
+  if (depth <= 0) {
+    setStatus('this body is behind the camera — press H to bring it into view first', 'warn');
+    return;
+  }
+  const template = templateOf(inst);
+  // A floor in proportion to the body, not a flat 5 cm. The clamp is only here
+  // to stop a long drag pulling the body into the lens, and "into the lens" is
+  // a different distance for a 170 mm sensor than for a 2.9 m welded array.
+  const span = template ? modelSpanLocal(template) * template.unit_scale : 0;
+  const near = Math.max(0.05, span * 0.05);
   const ax = cameraAxes(im);
-  const want = clamp(depth * factor, 0.05, 1e4);
+  const want = clamp(depth * factor, near, 1e4);
   for (let k = 0; k < 3; k++) inst.t[k] += ax.forward[k] * (want - depth);
 }
 
@@ -3442,9 +3479,14 @@ window.addEventListener('mousemove', (ev) => {
         state.depthUsed = true;   // this hold was a drag, so its keyup is not a tap
         nudgeDepth(inst, im, Math.exp(-sdx * 0.004));   // halves in ~170 px
         // the distance in metres, live, because that is the number being set --
-        // the silhouette on screen cannot distinguish it from size
-        setStatus(`${inst.label || inst.id} at `
-          + `${bodyDepth(inst, im).toFixed(2)} m`, 'ok');
+        // the silhouette on screen cannot distinguish it from size.
+        // Only while the body is in front: behind the camera nudgeDepth has
+        // refused and said why, and overwriting that with a negative distance
+        // would replace the one message that explains the refusal.
+        const now = bodyDepth(inst, im);
+        if (now !== null && now > 0) {
+          setStatus(`${inst.label || inst.id} at ${now.toFixed(2)} m`, 'ok');
+        }
       } else if (d.size) {
         /* One axis and multiplicative, like depth: "a bit bigger" is a
          * fraction of the current size, and a handle that also answered to
@@ -5779,6 +5821,36 @@ async function importCalibration(file) {
   render();
 }
 
+/* Welding a calibration file into one rigid body.
+ *
+ * Reports every message the build and the install produced rather than a
+ * summary, because the interesting ones are the refusals: which sensors were
+ * kept out and why, which model files were missing, and what the import
+ * assumed about the sensor CAD's own axes. A line saying "12 sensors placed"
+ * would hide all of it. */
+async function buildSensorArray(file) {
+  setStatus(`welding ${file.name}…`);
+  try {
+    const text = await file.text();
+    const data = await api('/api/build_sensor_array', { project: projectPayload(), text });
+    adopt(data);
+    const build = data.build || {};
+    const install = data.install || {};
+    for (const w of (build.warnings || [])) setStatus(w, 'warn');
+    for (const m of (build.messages || []).concat(install.messages || [])) setStatus(m);
+    setStatus(
+      install.ok
+        ? `${build.n_members} sensor(s) welded into one body spanning `
+          + `${Math.round(build.span)} ${state.project.nominal_units || 'mm'}`
+        : 'nothing was welded — see the messages above',
+      install.ok ? 'ok' : 'warn');
+  } catch (err) {
+    setStatus(`could not build the array: ${err.message || err}`, 'warn');
+  }
+  renderPanels();
+  render();
+}
+
 function renderPointsPanel() {
   const im = currentImage();
   const el = $('ptpanel');
@@ -6000,6 +6072,17 @@ function renderObjectsPanel() {
     ? `${objs.filter((o) => !o.is_part).length}` : '';
 
   let html = '';
+
+  /* The calibration file as one body, offered here rather than in the Points
+   * panel because what it produces is a model, not a nominal. The two imports
+   * read the same file and do different things with it: that one adopts the
+   * feature coordinates, this one welds the sensors into a shape. */
+  html += `<div class="row"><span class="k">calibration</span>`
+        +   `<button class="smallbtn" id="buildarray">build sensor array…</button></div>`
+        + `<div class="note">Welds every sensor the file does not convict into one rigid body, `
+        + `in part coordinates, with its CAD taken from <code>models/</code> by part number. `
+        + `One placement puts all of them, and the body's pose is the transform between part `
+        + `space and this reconstruction.</div>`;
 
   if (!tpls.length) {
     html += `<div class="empty">No models yet. Add a CAD model of an object whose real size you `
@@ -6301,6 +6384,8 @@ function renderObjectsPanel() {
 
 function wireObjectsPanel(el) {
   $('addmodel').onclick = () => $('modelinput').click();
+  const array = $('buildarray');
+  if (array) array.onclick = () => $('arrayinput').click();
 
   for (const btn of el.querySelectorAll('[data-setpart]')) {
     btn.onclick = (ev) => {
@@ -8092,6 +8177,10 @@ $('modelinput').onchange = (ev) => {
 };
 $('calibinput').onchange = (ev) => {
   if (ev.target.files.length) importCalibration(ev.target.files[0]);
+  ev.target.value = '';
+};
+$('arrayinput').onchange = (ev) => {
+  if (ev.target.files.length) buildSensorArray(ev.target.files[0]);
   ev.target.value = '';
 };
 

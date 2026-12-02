@@ -29,6 +29,7 @@ from . import (
     exif,
     export,
     nominalcheck,
+    sensorarray,
     sensorcheck,
     sensors,
     uncertainty,
@@ -74,6 +75,8 @@ SHARED_ROUTES = frozenset(
         "/api/check_cad",
         "/api/mute_bodies",
         "/api/use_calibration_nominals",
+        "/api/build_sensor_array",
+        "/api/locate_sensor_array",
     }
 )
 """Routes :meth:`Workspace.handle` answers, and both front ends therefore share.
@@ -908,7 +911,93 @@ class Workspace:
                 "n_candidates": len(candidates),
                 "n_usable": usable,
                 "warnings": imported.warnings,
-                "report": filed.to_dict(),
+                # NOT "report". The client adopts any payload carrying
+                # "project", and in ``adopt`` "report" means the SOLVE report --
+                # so returning the sensor verdicts under that name replaced it
+                # with an object that has ``ok`` but no ``rms_reprojection_px``,
+                # and every later render of the solve panel threw until the page
+                # was reloaded and re-solved. The two reports are both honestly
+                # called a report; only one of them owns that key.
+                "sensor_report": filed.to_dict(),
+            }
+
+        # The whole calibration as one body. A third deliberate action beside
+        # reading the file and adopting its nominals, and the one that changes
+        # the project's geometry, so it is not folded into either: this writes a
+        # mesh to disk and adds a known object.
+        #
+        # It needs a filesystem, for the models it welds and for the array it
+        # writes, so the browser build can offer everything here except this.
+        # Saying so is better than a 404 that reads as a bug.
+        if route == "/api/build_sensor_array":
+            project = self.adopt(body["project"])
+            s = project.settings
+            imported = calibfile.read_export(body.get("text") or "")
+            filed = sensors.diagnose(
+                imported.sensors,
+                tol=float(s.sensor_tol),
+                warn=float(s.sensor_warn),
+                units=project.nominal_units,
+            )
+            root = Path(self.project.path or ".").parent
+            models = Path(body.get("models_dir") or (root / "models"))
+            if not models.is_absolute():
+                models = root / models
+
+            def mesh_for(part: str) -> str | None:
+                found = models / f"{part}.stl"
+                if found.exists():
+                    return str(found)
+                for suffix in (".obj", ".ply"):
+                    alt = models / f"{part}{suffix}"
+                    if alt.exists():
+                        return str(alt)
+                return None
+
+            include = tuple(body.get("include") or (sensors.CONSISTENT, sensors.EDGE))
+            build = sensorarray.build_array(
+                imported.sensors,
+                None if body.get("trust_file") else filed,
+                mesh_for=mesh_for,
+                depth_axis=(
+                    int(body["depth_axis"]) if body.get("depth_axis") is not None else None
+                ),
+                include=include,
+                roll=int(body.get("roll") or 0),
+                aim_sign=float(body.get("aim_sign") or 1.0),
+                use_measured_frames=bool(body.get("use_measured_frames", True)),
+            )
+            installed = sensorarray.install(
+                project, build, anchors_off=bool(body.get("anchors_off", True))
+            )
+            if installed.ok:
+                self.save()
+            return {
+                "project": project_payload(self.project),
+                "import": imported.to_dict(),
+                # "sensor_report", not "report" -- see /api/use_calibration_nominals
+                "sensor_report": filed.to_dict(),
+                "build": build.to_dict(),
+                "install": installed.to_dict(),
+                "locate": sensorarray.locate(project).to_dict(),
+            }
+
+        # Reading the answer off the array's pose, and optionally fitting that
+        # pose to its marks first. Separate from the build because the build
+        # happens once and this is asked after every time the array is moved.
+        if route == "/api/locate_sensor_array":
+            project = self.adopt(body["project"])
+            fit = None
+            if body.get("fit"):
+                fit = sensorarray.fit_from_anchors(
+                    project, allow_scale=bool(body.get("allow_scale"))
+                )
+                if fit.ok:
+                    self.save()
+            return {
+                "project": project_payload(self.project),
+                "fit": None if fit is None else fit.to_dict(),
+                "locate": sensorarray.locate(project).to_dict(),
             }
 
         if route == "/api/rig":

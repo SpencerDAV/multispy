@@ -5,6 +5,7 @@
     python -m multispy solve <project>         headless solve, print the report
     python -m multispy export <project> [dir]  headless export
     python -m multispy rig <project>           print the solved object layout
+    python -m multispy array <project> <file>  weld a calibration file into one body
     python -m multispy exif <project>          what the photos claim about focal length
     python -m multispy regroup <project>      split the camera groups by lens and zoom
 """
@@ -187,6 +188,59 @@ def main(argv: list[str] | None = None) -> int:
     p_rig.add_argument("project")
     p_rig.add_argument("--json", action="store_true", help="dump the full payload instead")
 
+    p_array = sub.add_parser(
+        "array", help="weld a sensor calibration file into one rigid body and place it"
+    )
+    p_array.add_argument("project")
+    p_array.add_argument("calibration", help="the calibration export (tab separated)")
+    p_array.add_argument(
+        "--models",
+        default=None,
+        help="folder of sensor CAD named by part number (default: <project>/models)",
+    )
+    p_array.add_argument(
+        "--depth-axis",
+        type=int,
+        default=None,
+        choices=(0, 1, 2),
+        help=(
+            "which direction-cosine row is the sight line. Only used when the frame "
+            "is composed rather than measured; the field-of-view vote gets this "
+            "wrong on the Rear Module export, where it is 2"
+        ),
+    )
+    p_array.add_argument(
+        "--roll", type=int, default=0, choices=(0, 1, 2, 3),
+        help="quarter turns about the sight line, for a composed frame",
+    )
+    p_array.add_argument(
+        "--compose-frame",
+        action="store_true",
+        help="compose the model frame from --roll instead of using a measured one",
+    )
+    p_array.add_argument(
+        "--measure-frame",
+        action="store_true",
+        help="measure the model frame from this project's already-fitted bodies and use it",
+    )
+    p_array.add_argument(
+        "--trust-file",
+        action="store_true",
+        help="weld in every sensor, including the ones the field-of-view test convicts",
+    )
+    p_array.add_argument(
+        "--anchors-in-solve",
+        action="store_true",
+        help=(
+            "let the array's marks move the cameras. Off by default: a calibration "
+            "that moves the cameras and is then judged against them has proved nothing"
+        ),
+    )
+    p_array.add_argument(
+        "--fit", action="store_true", help="fit the array to its marked anchors before reporting"
+    )
+    p_array.add_argument("--dry-run", action="store_true", help="report, write nothing")
+
     # bare `python -m multispy [path]` means serve.
     #
     # Taken from the subparsers rather than written out again: the literal list
@@ -269,6 +323,112 @@ def main(argv: list[str] | None = None) -> int:
         project.save()
         print()
         print(f"written to {project.path}. Re-solve to pick up the new grouping.")
+        return 0
+
+
+    if args.command == "array":
+        from . import calibfile, sensorarray, sensors
+
+        project = Project.load(args.project)
+        imported = calibfile.read_export(Path(args.calibration))
+        for w in imported.warnings:
+            print(f"  ! {w}")
+        if not imported.sensors:
+            return 1
+        filed = sensors.diagnose(
+            imported.sensors,
+            tol=float(project.settings.sensor_tol),
+            warn=float(project.settings.sensor_warn),
+            units=project.nominal_units,
+        )
+        print(
+            f"{len(imported.sensors)} sensor(s) in {imported.n_rows} row(s); "
+            f"{sum(1 for v in filed.verdicts if v.verdict == sensors.CONSISTENT)} consistent, "
+            f"grade {filed.grade(project.settings.sensor_tol, project.settings.sensor_warn)}"
+        )
+
+        override = None
+        if args.measure_frame:
+            measured = sensorarray.measure_model_frame(project, imported.sensors)
+            for m in measured.messages:
+                print(f"  - {m}")
+            for w in measured.warnings:
+                print(f"  ! {w}")
+            override = measured.frames or None
+
+        models = Path(args.models) if args.models else project.path.parent / "models"
+
+        def mesh_for(part: str):
+            for suffix in (".stl", ".obj", ".ply"):
+                found = models / f"{part}{suffix}"
+                if found.exists():
+                    return found
+            return None
+
+        build = sensorarray.build_array(
+            imported.sensors,
+            None if args.trust_file else filed,
+            mesh_for=mesh_for,
+            depth_axis=args.depth_axis,
+            roll=args.roll,
+            model_frame_override=override,
+            use_measured_frames=not args.compose_frame,
+        )
+        for part, sight in sorted(build.sight.items()):
+            print(f"  {part}: {sight.note}")
+        for m in build.messages:
+            print(f"  - {m}")
+        for w in build.warnings:
+            print(f"  ! {w}")
+        if not build.ok:
+            return 1
+        if args.dry_run:
+            print()
+            print("--dry-run: nothing written")
+            return 0
+
+        installed = sensorarray.install(
+            project, build, anchors_off=not args.anchors_in_solve
+        )
+        for m in installed.messages:
+            print(f"  - {m}")
+        for w in installed.warnings:
+            print(f"  ! {w}")
+        if not installed.ok:
+            return 1
+
+        if args.fit:
+            fit = sensorarray.fit_from_anchors(project)
+            print()
+            print(f"fit: {fit.stage}")
+            for m in fit.messages:
+                print(f"  - {m}")
+            for w in fit.warnings:
+                print(f"  ! {w}")
+            if fit.members:
+                print(f"  {'sensor':>10}{'anchors':>9}{'rms':>9}{'worst':>9}  used")
+                for m in fit.members:
+                    print(
+                        f"  {m.serial:>10}{m.n_anchors:9d}{m.rms:9.2f}{m.worst:9.2f}  "
+                        f"{'yes' if m.used else 'NO'}"
+                    )
+
+        located = sensorarray.locate(project)
+        print()
+        print(f"locate: {located.stage}  (pose set by: {located.provenance})")
+        for m in located.messages:
+            print(f"  - {m}")
+        for w in located.warnings:
+            print(f"  ! {w}")
+        if located.ok:
+            print(f"  {'photo':>10}  camera centre in part space ({project.nominal_units})")
+            for cam in located.cameras:
+                if cam.get("positioned"):
+                    xyz = cam["centre_part"]
+                    print(f"  {cam['image']:>10}  {xyz[0]:10.1f}{xyz[1]:10.1f}{xyz[2]:10.1f}")
+        project.save()
+        print()
+        print(f"written to {project.path}")
         return 0
 
     if args.command == "exif":
