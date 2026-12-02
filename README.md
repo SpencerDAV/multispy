@@ -993,6 +993,23 @@ photographs say Z — the direction from a fitted sensor body to its own declare
 field-of-view centre sits 6–11° off the Z row and 90–100° off the X row. It only
 affects a composed frame, and the import says so rather than quietly picking.
 
+**When the model library is missing a part number.** These part numbers read
+`ABC-WXYZ`, all digits, with `A` always 9, `B` 1 or 2, and `C` 0, 6 or 7. The
+two digits after the dash, `W` and `X`, do not change the body: `917-1018`,
+`917-4018` and `917-4318` are the same sensor to look at, so `ABC` and `YZ` are
+what must match. A part with no model of its own borrows one from a number
+differing only in `W` and `X` — the lowest available — and the array is built
+with everything that can be matched or borrowed. Every substitution is listed,
+in the panel and in the build's messages, because it is an assumption about the
+hardware and not something measured: the shape of those sensors in the array is
+exactly as good as the claim that the two numbers describe one body. If more
+than one candidate exists the build names them all rather than preferring one
+silently — worth having, because `YZ` is now the whole of a body's identity and
+two part numbers sharing it will substitute for each other whatever else they
+say. A part with neither a model nor a substitute is named so you know what to
+go and find. A part number of any other shape is never substituted,
+however close a neighbour looks.
+
 **Who is allowed in.** Only the sensors the field-of-view check did not convict.
 A rigid body cannot flex, so a sensor the file puts half a metre out does not
 stand out — it drags the whole array's pose, which is the one number this is

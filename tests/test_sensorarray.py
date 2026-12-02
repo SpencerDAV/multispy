@@ -49,6 +49,7 @@ from multispy.sensorarray import (
     ARRAY_INSTANCE,
     ARRAY_TEMPLATE,
     build_array,
+    part_substitutes,
     fit_from_anchors,
     install,
     locate,
@@ -273,6 +274,164 @@ def test_a_convicted_sensor_is_left_out_and_named():
         assert "200003" in build.skipped, "a convicted sensor was welded into the array anyway"
         assert "field of view" in build.skipped["200003"]
         assert all(m.serial != "200003" for m in build.members)
+
+
+# ------------------------------------------------- substituting a missing model
+#
+# The cell's part numbers read ABC-WXYZ, and W and X are the digits its owner
+# treats as not changing the body: 917-1018, 917-4018 and 917-4318 are the same
+# sensor to look at, so ABC and YZ are what must match. A file naming a part the
+# models library has not got is therefore buildable, as long as the
+# substitution is said out loud -- it is a claim about hardware, and the
+# array's shape rests on it.
+#
+# The fixtures below end in distinct YZ (12 and 07, as the real cell's
+# 917-4012 and 917-4007 do) because under this rule YZ is the whole of the
+# identity: two part numbers sharing it are interchangeable whatever else they
+# say, which is exactly what the ambiguity warning is for.
+
+
+def real_shaped_export(part_by_serial: dict[str, str]) -> str:
+    """The six-sensor cell with part numbers of the real ABC-WXYZ shape."""
+    cell = Cell()
+    for serial, cfov, standoff, _part in SENSORS:
+        cell.sensor(
+            serial,
+            np.array(cfov, dtype=float),
+            standoff=standoff,
+            part=part_by_serial[serial],
+            aim=np.array([0.0, 0.0, -1.0]),
+            date="1/2/2020 9:00:00 AM",
+        )
+    return cell.text()
+
+
+def shaped_models(tmp: Path, names: dict[str, float]) -> Path:
+    """A models folder holding exactly the part numbers asked for."""
+    out = tmp / "models"
+    out.mkdir(parents=True, exist_ok=True)
+    for name, standoff in names.items():
+        write_stl(out / f"{name}.stl", body_mesh(standoff, about_fov=True))
+    return out
+
+
+def by_standoff(far: str, near: str) -> dict[str, str]:
+    """Part number per serial, one for each of the cell's two standoffs."""
+    return {s: (far if st == 600.0 else near) for s, _c, st, _p in SENSORS}
+
+
+def shaped_build(tmp: Path, parts: dict[str, str], models: dict[str, float]):
+    imported = read_export(real_shaped_export(parts))
+    report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+    return build_array(
+        imported.sensors,
+        report,
+        mesh_for=mesh_for(shaped_models(tmp, models)),
+        depth_axis=0,
+        use_measured_frames=False,
+    )
+
+
+def test_only_the_two_digits_after_the_dash_may_vary():
+    got = part_substitutes("917-1018")
+    assert "917-4018" in got, "the example from the cell owner is not offered"
+    assert "917-4318" in got, "X is free too, not just W"
+    assert all(v.startswith("917-") and v.endswith("18") for v in got), got
+    assert all(len(v) == len("917-1018") for v in got), got
+    assert "917-1018" not in got, "a part number is not its own substitute"
+    assert len(got) == 99, f"expected the ninety-nine other values of WX, got {len(got)}"
+    # ABC and YZ are the identity: neither may move
+    assert "918-4018" not in got and "917-4019" not in got, got
+    # the shape is the guard: B is 1 or 2 and C is 0, 6 or 7, so nothing else
+    # is eligible however much it looks like a part number
+    for wrong in ("918-4012", "937-4012", "917-40125", "TEST-600", "9174012", ""):
+        assert part_substitutes(wrong) == [], f"{wrong!r} should not be substitutable"
+
+
+def test_a_missing_model_is_taken_from_the_same_number_with_another_wx():
+    with tempfile.TemporaryDirectory() as d:
+        # the library holds neither part the file names, only their WX variants
+        build = shaped_build(
+            Path(d),
+            by_standoff("917-1012", "917-1007"),
+            {"917-4012": 600.0, "917-4007": 400.0},
+        )
+        assert build.ok, f"nothing was welded: {build.warnings}"
+        assert len(build.members) == len(SENSORS), f"only {len(build.members)} welded"
+        assert build.substituted == {"917-1012": "917-4012", "917-1007": "917-4007"}, \
+            build.substituted
+        assert not build.missing_models, build.missing_models
+        said = " ".join(build.messages)
+        for part in ("917-1012", "917-4012", "917-1007", "917-4007"):
+            assert part in said, f"{part} is not named in the messages"
+        # the member still reports the part number the FILE gave, because that
+        # is what identifies the sensor; only its geometry was borrowed
+        assert {m.part_number for m in build.members} == {"917-1012", "917-1007"}
+        assert {m.model for m in build.members} == {"917-4012.stl", "917-4007.stl"}
+
+
+def test_a_substitution_may_differ_in_both_digits_at_once():
+    with tempfile.TemporaryDirectory() as d:
+        # 1012 -> 4312 moves W and X together, which the earlier W-only rule
+        # would have refused
+        build = shaped_build(
+            Path(d),
+            by_standoff("917-1012", "917-1007"),
+            {"917-4312": 600.0, "917-2807": 400.0},
+        )
+        assert build.substituted == {"917-1012": "917-4312", "917-1007": "917-2807"}, \
+            build.substituted
+        assert len(build.members) == len(SENSORS)
+
+
+def test_a_part_with_no_substitute_is_named_and_the_rest_are_still_built():
+    with tempfile.TemporaryDirectory() as d:
+        # 917-1012 can borrow 917-4012. 920-1007 cannot borrow anything here:
+        # ABC must match, and 920 is not 917.
+        build = shaped_build(
+            Path(d), by_standoff("917-1012", "920-1007"), {"917-4012": 600.0}
+        )
+        assert build.ok, "the sensors that could be matched were not welded"
+        assert build.substituted == {"917-1012": "917-4012"}, build.substituted
+        assert build.missing_models == ["920-1007"], build.missing_models
+        welded = {m.serial for m in build.members}
+        assert len(welded) == 3, f"expected the three 917-1012 sensors, got {welded}"
+        for serial, _c, standoff, _p in SENSORS:
+            if standoff == 400.0:
+                assert serial in build.skipped, f"{serial} was welded with no model"
+                assert "920-1007" in build.skipped[serial]
+
+
+def test_an_ambiguous_substitution_is_reported_rather_than_chosen_quietly():
+    with tempfile.TemporaryDirectory() as d:
+        build = shaped_build(
+            Path(d),
+            by_standoff("917-1012", "917-1007"),
+            {"917-4012": 600.0, "917-2012": 600.0, "917-4007": 400.0},
+        )
+        assert build.substituted["917-1012"] == "917-2012", \
+            f"the lowest WX should win, got {build.substituted['917-1012']}"
+        warned = " ".join(build.warnings)
+        assert "917-2012" in warned and "917-4012" in warned, \
+            "an ambiguous substitution went unmentioned"
+        # the unambiguous one has only the one candidate, so it must not warn
+        assert "917-4007" not in warned, warned
+
+
+def test_a_part_number_of_another_shape_is_never_substituted():
+    with tempfile.TemporaryDirectory() as d:
+        # the stock fixture's TEST-600 / TEST-400 are not ABC-WXYZ, so even a
+        # library full of near misses must not be drawn on, however wide the
+        # rule for real part numbers is
+        imported = read_export(export_text())
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+        models = shaped_models(Path(d), {"TEST-500": 600.0, "TEST-300": 400.0})
+        build = build_array(
+            imported.sensors, report, mesh_for=mesh_for(models),
+            depth_axis=0, use_measured_frames=False,
+        )
+        assert not build.substituted, build.substituted
+        assert set(build.missing_models) == {"TEST-600", "TEST-400"}, build.missing_models
 
 
 def test_the_array_mesh_round_trips_through_a_file():

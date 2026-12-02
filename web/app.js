@@ -5851,8 +5851,10 @@ async function importCalibration(file) {
  *  step. */
 function arraySummary(build, install) {
   if (install.ok) {
+    const swapped = Object.keys(build.substituted || {}).length;
     return `${build.n_members} sensor(s) welded into one body spanning `
-         + `${Math.round(build.span)} ${state.project.nominal_units || 'mm'}`;
+         + `${Math.round(build.span)} ${state.project.nominal_units || 'mm'}`
+         + (swapped ? ` — ${swapped} part number(s) borrowed another body` : '');
   }
   const missing = build.missing_models || [];
   if (missing.length) {
@@ -5872,13 +5874,28 @@ function arrayBuildHtml() {
   if (!r) return '';
   const build = r.build || {}, install = r.install || {};
   const missing = build.missing_models || [];
+  const swapped = Object.entries(build.substituted || {});
   let html = '';
+  /* Listed on its own line, above everything else the build has to say,
+   * because it is the one thing here that is an assumption rather than a
+   * reading: those sensors are drawn with a body the file did not name. The
+   * long form stays in the messages below; this is so it cannot be missed. */
+  if (swapped.length) {
+    html += `<div class="note bad">Borrowed CAD: `
+          + swapped.map(([from, to]) =>
+              `${escapeHtml(from)} → <b>${escapeHtml(to)}</b>`).join(', ')
+          + `. Those numbers differ only in the two digits after the dash, which this `
+          + `cell treats as the same body — assumed, not measured here, so check one `
+          + `overlay before reading millimetres off those sensors.</div>`;
+  }
   if (missing.length) {
     html += `<div class="note bad">No CAD in this project for `
-          + `${escapeHtml(missing.join(', '))}. The array is welded out of the sensor models `
-          + `and matched to the file by part number, so each one has to be here as a model `
-          + `whose file is named for its part number — <code>917-4012.stl</code> — either `
-          + `loaded into the project or sitting in its <code>models/</code> folder.</div>`;
+          + `${escapeHtml(missing.join(', '))}, and nothing differing from them only in `
+          + `the two digits after the dash either. The array is welded out of the sensor `
+          + `models, matched to the file by part number, so each one has to be here as a `
+          + `model whose file is `
+          + `named for its part number — <code>917-4012.stl</code> — either loaded into the `
+          + `project or sitting in its <code>models/</code> folder.</div>`;
   }
   for (const m of (build.messages || []).concat(install.messages || [])) {
     html += `<div class="note">${escapeHtml(m)}</div>`;
@@ -6144,7 +6161,8 @@ function renderObjectsPanel() {
         +   `<button class="smallbtn" id="buildarray">build sensor array…</button></div>`
         + `<div class="note">Welds every sensor the file does not convict into one rigid body, `
         + `in part coordinates, with its CAD matched by part number — from the models this `
-        + `project already holds, or from its <code>models/</code> folder. `
+        + `project already holds, or from its <code>models/</code> folder, falling back to `
+        + `a number differing only in the two digits after the dash. `
         + `One placement puts all of them, and the body's pose is the transform between part `
         + `space and this reconstruction.</div>`
         + arrayBuildHtml();

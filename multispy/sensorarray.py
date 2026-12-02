@@ -90,6 +90,35 @@ from .geometry import SolvedCamera, similarity_fit, triangulate_views
 from .mesh import FEATURE_ANGLE_DEG, Mesh, load_mesh
 from .sensors import CONSISTENT, EDGE, CalibrationReport, SensorClaim, infer_depth_axis, session_key
 
+PART_NUMBER_RE = re.compile(r"^(9[12][067])-(\d\d)(\d\d)$")
+"""A sensor part number as these exports write them: ABC-WXYZ, all digits, with
+A always 9, B either 1 or 2, and C one of 0, 6 or 7.
+
+Only a number of this shape is eligible for the substitution below. The rule
+that W and X may vary is the cell owner's, not something this module measured,
+so it is applied where the rest of the number proves we are looking at one of
+these sensors and nowhere else -- a part number of another shape is reported
+missing rather than guessed at."""
+
+
+def part_substitutes(part: str) -> list[str]:
+    """Part numbers differing from ``part`` only in W and X, lowest WX first.
+
+    The two digits after the dash are the ones the cell does not count as
+    changing the body: 917-1018, 917-4018 and 917-4318 are the same sensor as
+    far as its shape goes, so ABC and YZ are what have to match. This returns
+    all ninety-nine candidates in a fixed order, so that a build is
+    reproducible; which of them actually exists is the caller's business, and
+    if more than one does, :func:`build_array` says so rather than quietly
+    preferring one.
+    """
+    m = PART_NUMBER_RE.match(part.strip())
+    if m is None:
+        return []
+    abc, wx, yz = m.groups()
+    return [f"{abc}-{n:02d}{yz}" for n in range(100) if f"{n:02d}" != wx]
+
+
 ARRAY_TEMPLATE = "tpl_sensor_array"
 ARRAY_INSTANCE = "sensor_array"
 ARRAY_MESH_NAME = "sensor-array.stl"
@@ -390,6 +419,13 @@ class ArrayBuild:
     measured_parts: list[str] = field(default_factory=list)
     """Part numbers whose frame came from :data:`MEASURED_FRAMES` rather than
     from the caller or from a quarter turn."""
+    substituted: dict[str, str] = field(default_factory=dict)
+    """Part number from the file -> part number whose model was used instead.
+
+    A substitution is an assumption about the hardware, not a measurement, so
+    it is recorded per part and said out loud rather than folded into the
+    build. The body it produces is only as right as the claim that the two part
+    numbers describe the same shape."""
     missing_models: list[str] = field(default_factory=list)
     """Part numbers no model could be found for, in file order.
 
@@ -415,6 +451,7 @@ class ArrayBuild:
             "n_anchors": len(self.anchors),
             "members": [m.to_dict() for m in self.members],
             "skipped": dict(self.skipped),
+            "substituted": dict(self.substituted),
             "missing_models": list(self.missing_models),
             "depth_axis": int(self.depth_axis),
             "roll": int(self.roll),
@@ -447,9 +484,15 @@ def build_array(
     ``mesh_for`` maps a part number to its model file, the same contract
     :func:`multispy.sensors.place_sensors` uses, so a caller that already knows
     where its sensor CAD lives does not have to learn a second convention. A part
-    number with no model is skipped with a reason rather than drawn as a box: a
-    stand-in body in the right place is the one thing that would make a wrong
-    roll or a wrong sight line impossible to see.
+    number with no model of its own falls back to :func:`part_substitutes` -- a
+    number differing only in W and X, which this cell treats as the same body --
+    and
+    the substitution is recorded in :attr:`ArrayBuild.substituted` and said in
+    the messages, because it is an assumption about the hardware rather than
+    anything measured here. A part with no model and no substitute is skipped
+    with a reason and listed in :attr:`ArrayBuild.missing_models`, rather than
+    drawn as a box: a stand-in body in the right place is the one thing that
+    would make a wrong roll or a wrong sight line impossible to see.
 
     ``report`` is :func:`multispy.sensors.diagnose`'s verdicts, and ``include``
     which of them are allowed in. Pass ``report=None`` to take the file at face
@@ -506,30 +549,58 @@ def build_array(
                 continue
 
         part = claim.part_number or "sensor"
+        # ``model_part`` is the part number whose CAD is actually used, which
+        # is ``part`` unless a substitution was made. Everything downstream
+        # that is a property of the GEOMETRY keys off it -- the mesh cache, the
+        # sight line, the measured CAD frame -- because those describe the
+        # model on disk and not the serial number in the file. Keying them off
+        # ``part`` would apply 917-1018's frame to 917-4018's vertices.
+        model_part = part
         path = mesh_for(part)
         if not path:
-            out.skipped[claim.serial] = f"no model file for part number {part!r}"
-            if part not in out.missing_models:
-                out.missing_models.append(part)
-            continue
-        if part not in cache:
-            try:
-                cache[part] = load_mesh(Path(path))
-            except (ValueError, OSError) as exc:
-                out.skipped[claim.serial] = f"model {part!r} could not be read: {exc}"
+            available = [(v, found) for v in part_substitutes(part) if (found := mesh_for(v))]
+            if available:
+                model_part, path = available[0]
+                if part not in out.substituted:
+                    out.substituted[part] = model_part
+                    out.messages.append(
+                        f"{part} has no model, so {model_part} was used for its body. Those "
+                        f"two differ only in the two digits after the dash, which this cell "
+                        f"treats as the same sensor -- but nothing here measured that, so "
+                        f"the shape of every {part} in the array is exactly as good as that "
+                        f"claim. Check one overlay before reading millimetres off it"
+                    )
+                    if len(available) > 1:
+                        out.warnings.append(
+                            f"{part} could have been substituted by any of "
+                            + ", ".join(v for v, _ in available)
+                            + f"; {model_part} was taken, being the lowest. If that is the "
+                            f"wrong body, take the others out of the models the project can "
+                            f"see -- this picks by number and cannot tell them apart"
+                        )
+            else:
+                out.skipped[claim.serial] = f"no model file for part number {part!r}"
+                if part not in out.missing_models:
+                    out.missing_models.append(part)
                 continue
-            cache[part].source = str(path)
-        mesh = cache[part]
+        if model_part not in cache:
+            try:
+                cache[model_part] = load_mesh(Path(path))
+            except (ValueError, OSError) as exc:
+                out.skipped[claim.serial] = f"model {model_part!r} could not be read: {exc}"
+                continue
+            cache[model_part].source = str(path)
+        mesh = cache[model_part]
 
-        if part not in out.sight:
-            out.sight[part] = measure_sight_line(mesh, float(claim.standoff))
-        sight = out.sight[part]
+        if model_part not in out.sight:
+            out.sight[model_part] = measure_sight_line(mesh, float(claim.standoff))
+        sight = out.sight[model_part]
 
-        C = _frame_for(part, model_frame_override)
-        if C is None and use_measured_frames and part in MEASURED_FRAMES:
-            C = np.array(MEASURED_FRAMES[part], dtype=float)
-            if part not in out.measured_parts:
-                out.measured_parts.append(part)
+        C = _frame_for(model_part, model_frame_override)
+        if C is None and use_measured_frames and model_part in MEASURED_FRAMES:
+            C = np.array(MEASURED_FRAMES[model_part], dtype=float)
+            if model_part not in out.measured_parts:
+                out.measured_parts.append(model_part)
         if C is None:
             C = model_frame(sight, out.depth_axis, roll=roll, aim_sign=aim_sign)
         else:
