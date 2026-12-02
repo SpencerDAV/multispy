@@ -1188,7 +1188,17 @@ async function openProjectFolder(fileList) {
   const want = new Set();
   for (const im of parsed.images || []) if (im.path) want.add(base(im.path));
   for (const t of Object.values(parsed.templates || {})) if (t.mesh_path) want.add(base(t.mesh_path));
-  const picked = all.filter((f) => f !== proj && want.has(f.name.toLowerCase()));
+  /* Plus every mesh sitting in the folder's models/, named by a template or
+   * not. Dropping a dozen STL files into models/ is how a project gets
+   * stocked, and until they are carried across the browser build cannot see
+   * them at all -- the sensor array is welded out of CAD matched by part
+   * number, so a model nothing has named yet is exactly the one it needs.
+   * Bounded in a way exports and backups are not: one folder, mesh suffixes
+   * only. */
+  const MESH_RE = /\.(stl|obj|ply)$/i;
+  const inModels = (f) => /(^|\/)models\//i.test(relOf(f)) && MESH_RE.test(f.name);
+  const picked = all.filter(
+    (f) => f !== proj && (want.has(f.name.toLowerCase()) || inModels(f)));
 
   const label = prefix ? prefix.replace(/\/$/, '') : proj.name;
   return openProjectWith(label, async () => {

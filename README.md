@@ -993,12 +993,23 @@ photographs say Z — the direction from a fitted sensor body to its own declare
 field-of-view centre sits 6–11° off the Z row and 90–100° off the X row. It only
 affects a composed frame, and the import says so rather than quietly picking.
 
+**Where the models come from.** Everything the project holds as a template,
+plus every mesh file sitting in its `models/` folder, named by a template or
+not. The folder half matters: stocking a project means dropping CAD into that
+folder, and the models worth having here are exactly the ones nothing has
+named yet. The browser build carries them too — opening a project folder
+brings across every `.stl`, `.obj` and `.ply` under `models/`, not only the
+files some template already points at. A build that finds nothing lists what
+the library does hold, which is usually enough to see the naming mismatch.
+
 **When the model library is missing a part number.** These part numbers read
 `ABC-WXYZ`, all digits, with `A` always 9, `B` 1 or 2, and `C` 0, 6 or 7. The
-two digits after the dash, `W` and `X`, do not change the body: `917-1018`,
-`917-4018` and `917-4318` are the same sensor to look at, so `ABC` and `YZ` are
-what must match. A part with no model of its own borrows one from a number
-differing only in `W` and `X` — the lowest available — and the array is built
+two digits after the dash, `W` and `X`, do not change the body, and neither
+does anything after the four digits: `917-1018`, `917-4018`, `917-4318` and
+`917-4018-001` are the same sensor to look at, so `ABC` and `YZ` are what must
+match. A part with no model of its own borrows one from a number matching on
+those — nearest miss first, an exact name before a suffixed one before a
+different `WX` — and the array is built
 with everything that can be matched or borrowed. Every substitution is listed,
 in the panel and in the build's messages, because it is an assumption about the
 hardware and not something measured: the shape of those sensors in the array is

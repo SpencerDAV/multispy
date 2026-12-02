@@ -100,32 +100,81 @@ from .sensors import (
     session_key,
 )
 
-PART_NUMBER_RE = re.compile(r"^(9[12][067])-(\d\d)(\d\d)$")
-"""A sensor part number as these exports write them: ABC-WXYZ, all digits, with
-A always 9, B either 1 or 2, and C one of 0, 6 or 7.
+PART_NUMBER_RE = re.compile(r"^(9[12][067])-(\d)(\d)(\d)(\d)(?:\D.*)?$")
+"""A sensor part number: ABC-WXYZ, with A always 9, B 1 or 2, C 0, 6 or 7, and
+anything at all after the four digits as long as a non-digit separates it.
 
-Only a number of this shape is eligible for the substitution below. The rule
-that W and X may vary is the cell owner's, not something this module measured,
-so it is applied where the rest of the number proves we are looking at one of
-these sensors and nowhere else -- a part number of another shape is reported
-missing rather than guessed at."""
+That trailing slack is not decoration. Real libraries carry 917-4017-001
+beside 917-4012, and a pattern anchored at the fourth digit refused the first
+outright -- no match, no substitute looked for, the sensor dropped with a
+message about a missing file. What identifies the body is the family ABC and
+the last two digits YZ; W, X and whatever follows do not change its shape."""
+
+
+def part_key(part: str) -> tuple[str, str] | None:
+    """``(ABC, YZ)`` -- what has to agree for two numbers to be one body."""
+    m = PART_NUMBER_RE.match(part.strip())
+    if m is None:
+        return None
+    abc, _w, _x, y, z = m.groups()
+    return (abc, y + z)
+
+
+def part_rank(part: str) -> tuple[str, str, str]:
+    """``(ABC, WX, rest)`` -- how close a candidate is, after the key matches."""
+    m = PART_NUMBER_RE.match(part.strip())
+    if m is None:
+        return ("", "", part)
+    abc, w, x, y, z = m.groups()
+    return (abc, w + x, part.strip()[len(f"{abc}-{w}{x}{y}{z}"):])
+
+
+def match_part(part: str, catalogue: Sequence[str]) -> list[str]:
+    """Names in ``catalogue`` that can stand in for ``part``, best first.
+
+    Driven by what is actually there rather than by generating candidates and
+    asking after each one. That inversion is the whole of the flexibility: a
+    generated name has to guess the shape of the thing it is looking for, and
+    guessed 917-4017 while the library held 917-4017-001. Reading the library
+    and parsing what it holds cannot miss for that reason, and it is also what
+    lets a failure say what IS there.
+
+    Ranked so the nearest miss wins: an exact name first, then one sharing all
+    four digits and differing only in a suffix, then WX ascending. Ties go to
+    the shorter name, which is the plain part number rather than a revision of
+    it.
+    """
+    want = part.strip()
+    key = part_key(want)
+    if key is None:
+        return []
+    exact, same_digits, rest = [], [], []
+    for name in catalogue:
+        name = name.strip()
+        if part_key(name) != key:
+            continue
+        if name == want:
+            exact.append(name)
+        elif part_rank(name)[1] == part_rank(want)[1]:
+            same_digits.append(name)
+        else:
+            rest.append(name)
+    by_rank = sorted(rest, key=lambda n: (part_rank(n)[1], len(n), n))
+    return exact + sorted(same_digits, key=lambda n: (len(n), n)) + by_rank
 
 
 def part_substitutes(part: str) -> list[str]:
-    """Part numbers differing from ``part`` only in W and X, lowest WX first.
+    """Every ABC-WXYZ number differing from ``part`` only in W and X.
 
-    The two digits after the dash are the ones the cell does not count as
-    changing the body: 917-1018, 917-4018 and 917-4318 are the same sensor as
-    far as its shape goes, so ABC and YZ are what have to match. This returns
-    all ninety-nine candidates in a fixed order, so that a build is
-    reproducible; which of them actually exists is the caller's business, and
-    if more than one does, :func:`build_array` says so rather than quietly
-    preferring one.
+    Kept for a caller with no catalogue to offer -- it generates names rather
+    than reading a library, so it cannot reach 917-4017-001 and the catalogue
+    path is the one to prefer. :func:`build_array` uses it only as a fallback.
     """
     m = PART_NUMBER_RE.match(part.strip())
     if m is None:
         return []
-    abc, wx, yz = m.groups()
+    abc, w, x, y, z = m.groups()
+    wx, yz = w + x, y + z
     return [f"{abc}-{n:02d}{yz}" for n in range(100) if f"{n:02d}" != wx]
 
 
@@ -500,6 +549,7 @@ def build_array(
     model_frame_override: np.ndarray | dict[str, np.ndarray] | None = None,
     use_measured_frames: bool = True,
     anchors_per_sensor: int = 3,
+    catalogue: dict[str, str] | None = None,
 ) -> ArrayBuild:
     """Weld every surviving sensor into one mesh, in the part's own coordinates.
 
@@ -580,15 +630,25 @@ def build_array(
         model_part = part
         path = mesh_for(part)
         if not path:
-            available = [(v, found) for v in part_substitutes(part) if (found := mesh_for(v))]
+            if catalogue:
+                # Read the library and parse what is in it. The generated-name
+                # path below can only find numbers shaped the way it guesses,
+                # and a library holding 917-4017-001 defeats it.
+                available = [(n, catalogue[n]) for n in match_part(part, list(catalogue))]
+            else:
+                available = [(v, found) for v in part_substitutes(part) if (found := mesh_for(v))]
+            if available and available[0][0] == part:
+                # the catalogue had it after all, under its own name
+                model_part, path = available[0]
+                available = []
             if available:
                 model_part, path = available[0]
                 if part not in out.substituted:
                     out.substituted[part] = model_part
                     out.messages.append(
-                        f"{part} has no model, so {model_part} was used for its body. Those "
-                        f"two differ only in the two digits after the dash, which this cell "
-                        f"treats as the same sensor -- but nothing here measured that, so "
+                        f"{part} has no model, so {model_part} was used for its body. They "
+                        f"share the family and the last two digits, which is what this cell "
+                        f"counts as the same sensor -- but nothing here measured that, so "
                         f"the shape of every {part} in the array is exactly as good as that "
                         f"claim. Check one overlay before reading millimetres off it"
                     )
@@ -596,13 +656,22 @@ def build_array(
                         out.warnings.append(
                             f"{part} could have been substituted by any of "
                             + ", ".join(v for v, _ in available)
-                            + f"; {model_part} was taken, being the lowest. If that is the "
-                            f"wrong body, take the others out of the models the project can "
-                            f"see -- this picks by number and cannot tell them apart"
+                            + f"; {model_part} was taken, being the nearest miss. If that "
+                            f"is the wrong body, take the others out of the models the "
+                            f"project can see -- this picks by number and cannot tell them "
+                            f"apart"
                         )
+            elif path:
+                pass
             else:
                 why = f"no model file for part number {part!r}"
-                if not part_substitutes(part):
+                if catalogue:
+                    near = sorted(n for n in catalogue if part_key(n) is not None)
+                    why += (
+                        ". The sensor models this project can see are "
+                        + (", ".join(near) if near else "none")
+                    )
+                if part_key(part) is None:
                     # the difference between "we looked and there was nothing"
                     # and "we could not even look" is the whole diagnosis here:
                     # a part number the rule does not recognise gets no

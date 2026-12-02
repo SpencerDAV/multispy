@@ -50,6 +50,8 @@ from multispy.sensorarray import (
     ARRAY_TEMPLATE,
     EVERY_VERDICT,
     build_array,
+    match_part,
+    part_key,
     part_substitutes,
     fit_from_anchors,
     install,
@@ -331,6 +333,58 @@ def shaped_build(tmp: Path, parts: dict[str, str], models: dict[str, float]):
         depth_axis=0,
         use_measured_frames=False,
     )
+
+
+def test_a_part_number_may_carry_more_than_four_digits():
+    """917-4017-001 is a real shape, and the first rule refused it outright.
+
+    Anchoring the pattern at the fourth digit meant no match, no substitute
+    looked for, and a message about a missing file -- for a library that had
+    the right body in it under a longer name.
+    """
+    assert part_key("917-4017-001") == ("917", "17")
+    assert part_key("917-4017") == part_key("917-4017-001") == part_key("917-1017")
+    assert part_key("917-4012") != part_key("917-4017")
+    # the family still has to agree, and the shape still guards the rule
+    assert part_key("918-4017") is None and part_key("TEST-600") is None
+    # a longer number finds itself before it finds a cousin
+    cat = ["917-1017", "917-4017-001", "917-4012"]
+    assert match_part("917-4017-001", cat)[0] == "917-4017-001"
+    assert match_part("917-1017", cat)[0] == "917-1017"
+    # and a number in neither borrows, nearest WX first
+    assert match_part("917-9917", cat) == ["917-1017", "917-4017-001"]
+    assert match_part("917-4099", cat) == []
+
+
+def test_the_catalogue_is_read_rather_than_guessed_at():
+    with tempfile.TemporaryDirectory() as d:
+        models = shaped_models(Path(d), {"917-4012-001": 600.0, "917-4007-002": 400.0})
+        imported = read_export(real_shaped_export(by_standoff("917-1012", "917-1007")))
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+        build = build_array(
+            imported.sensors, report, mesh_for=mesh_for(models),
+            catalogue={f.stem: str(f) for f in models.glob("*.stl")},
+            depth_axis=0, use_measured_frames=False,
+        )
+        assert build.ok, f"a suffixed library welded nothing: {build.warnings}"
+        assert build.substituted == {"917-1012": "917-4012-001",
+                                     "917-1007": "917-4007-002"}, build.substituted
+        assert len(build.members) == len(SENSORS)
+
+
+def test_a_failure_says_what_the_library_does_hold():
+    with tempfile.TemporaryDirectory() as d:
+        models = shaped_models(Path(d), {"917-4099": 600.0})
+        imported = read_export(real_shaped_export(by_standoff("917-1012", "917-1007")))
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+        build = build_array(
+            imported.sensors, report, mesh_for=mesh_for(models),
+            catalogue={f.stem: str(f) for f in models.glob("*.stl")},
+            depth_axis=0, use_measured_frames=False,
+        )
+        assert not build.ok
+        reason = build.skipped[SENSORS[0][0]]
+        assert "917-4099" in reason, f"the reason does not say what is there: {reason}"
 
 
 def test_only_the_two_digits_after_the_dash_may_vary():

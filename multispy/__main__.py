@@ -377,6 +377,11 @@ def main(argv: list[str] | None = None) -> int:
             imported.sensors,
             None if args.trust_file else filed,
             mesh_for=mesh_for,
+            catalogue={
+                f.stem: str(f)
+                for f in sorted(models.iterdir())
+                if f.is_file() and f.suffix.lower() in {".stl", ".obj", ".ply"}
+            } if models.is_dir() else {},
             include=(
                 sensorarray.EVERY_VERDICT if args.include_all
                 else (sensors.CONSISTENT, sensors.EDGE)

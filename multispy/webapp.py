@@ -975,6 +975,27 @@ class Workspace:
                         return str(found)
                 return None
 
+            def catalogue() -> dict[str, str]:
+                """Every model this project can see, by file stem.
+
+                Both the templates it holds and whatever is sitting in its
+                models folder. The folder half matters because dropping a
+                dozen STL files into models/ is how a person stocks a project,
+                and nothing had read them unless a template already named one
+                -- so a folder full of the right CAD looked, from here, like
+                an empty library.
+                """
+                out: dict[str, str] = {}
+                if models.is_dir():
+                    for found in sorted(models.iterdir()):
+                        if found.is_file() and found.suffix.lower() in MESH_SUFFIXES:
+                            out.setdefault(found.stem, str(found))
+                for tpl in project.templates.values():
+                    resolved = project.resolve_mesh_path(tpl)
+                    if resolved is not None and resolved.exists():
+                        out.setdefault(resolved.stem, str(resolved))
+                return out
+
             # "include_all" is the client's switch for a file whose nominals
             # are stale enough to convict sensors that are fine. It admits
             # every verdict but keeps the diagnosis, so each member still
@@ -994,6 +1015,7 @@ class Workspace:
                     int(body["depth_axis"]) if body.get("depth_axis") is not None else None
                 ),
                 include=include,
+                catalogue=catalogue(),
                 roll=int(body.get("roll") or 0),
                 aim_sign=float(body.get("aim_sign") or 1.0),
                 use_measured_frames=bool(body.get("use_measured_frames", True)),
@@ -1232,6 +1254,17 @@ def open_folder(workspace: Workspace, project_text: str, files: dict[str, bytes]
     templates = data.get("templates") or {}
     for template in templates.values() if isinstance(templates, dict) else templates:
         template["mesh_path"] = place(template.get("mesh_path"))
+
+    # Meshes sitting in the folder's models/ come across whether or not a
+    # template names one. A project is stocked by dropping CAD into that
+    # folder, and a model nothing has named yet is precisely what the sensor
+    # array goes looking for -- it matches CAD to a calibration file by part
+    # number, so the useful models are the ones no template mentions.
+    for rel in by_rel:
+        low = rel.lower()
+        if low.startswith("models/") or "/models/" in low:
+            if Path(low).suffix in MESH_SUFFIXES:
+                wanted.setdefault(rel, by_rel[rel])
 
     root = workspace.root
     if root.exists():
