@@ -94,6 +94,10 @@
     border-radius: 5px; overflow: hidden; cursor: pointer; background: #000;
   }
   .film.sel { border-color: var(--accent); }
+  /* picked for a multi-remove (Ctrl/Shift-click): a different cue from .sel,
+     since the photo on screen and the picked set are separate things */
+  .film.picked { outline: 2px dashed var(--warn); outline-offset: -2px; }
+  .film.picked img { opacity: 1; }
   .film img { display: block; width: 100%; height: auto; opacity: .82; }
   .film.sel img { opacity: 1; }
   .film .meta {
@@ -237,6 +241,12 @@
     padding: 3px 8px; cursor: pointer; font-size: 11px;
   }
   .smallbtn:hover { background: #2c313a; }
+  .smallbtn.danger { border-color: var(--bad); color: var(--bad); }
+  .smallbtn.danger:hover { background: var(--bad); color: #fff; }
+  .filmpickbar {
+    position: sticky; top: -6px; z-index: 2; width: 100%; margin-bottom: 6px;
+    background: var(--surface);
+  }
   .cons { font-size: 11px; }
   .cons li { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
   .cons li > span:first-child { flex: 1; min-width: 0; overflow: hidden;

@@ -1400,45 +1400,69 @@ async function uploadFiles(files) {
   }
 }
 
-async function removeImage(imageId) {
-  const im = state.project.images.find((x) => x.id === imageId);
-  if (!im) return;
-  const meta = state.meta[imageId] || {};
-  const marks = im.axis_lines.length + Object.keys(im.observations).length;
-  const owned = /^photos[/\\]/.test(im.path);
+async function removeImages(imageIds) {
+  const ims = imageIds
+    .map((id) => state.project.images.find((x) => x.id === id))
+    .filter(Boolean);
+  if (!ims.length) return;
+  const nameOf = (im) => (state.meta[im.id] || {}).name || im.id;
+  const marks = ims.reduce(
+    (s, im) => s + im.axis_lines.length + Object.keys(im.observations).length, 0);
+  const owned = ims.filter((im) => /^photos[/\\]/.test(im.path));
 
-  let question = `Remove ${meta.name || im.id} from this project?`;
-  if (marks) question += `\n\nIt carries ${marks} mark(s), which will be lost.`;
+  let question = ims.length === 1
+    ? `Remove ${nameOf(ims[0])} from this project?`
+    : `Remove these ${ims.length} photos from this project?\n\n`
+      + ims.slice(0, 8).map(nameOf).join('\n') + (ims.length > 8 ? `\n… and ${ims.length - 8} more` : '');
+  if (marks) {
+    question += `\n\n${ims.length === 1 ? 'It carries' : 'They carry'} ${marks} mark(s), which will be lost.`;
+  }
   if (!(await askConfirm(question, { ok: 'Remove', danger: true }))) return;
 
   // deleting the file is a separate, explicit decision, and only ever offered
   // for photos this project copied in itself
   let deleteFile = false;
-  if (owned) {
+  if (owned.length) {
+    const paths = owned.slice(0, 8)
+      .map((im) => (state.meta[im.id] || {}).absolute || im.path).join('\n')
+      + (owned.length > 8 ? `\n… and ${owned.length - 8} more` : '');
     deleteFile = await askConfirm(
-      `Also delete the file from disk?\n\n${meta.absolute || im.path}\n\n`
-      + `Cancel keeps the file and only unlinks it from the set.`,
-      { ok: 'Delete the file', danger: true }
+      `Also delete ${owned.length === 1 ? 'the file' : `${owned.length} files`} from disk?\n\n${paths}\n\n`
+      + `Cancel keeps the file${owned.length === 1 ? '' : 's'} and only unlinks `
+      + `${owned.length === 1 ? 'it' : 'them'} from the set.`,
+      { ok: owned.length === 1 ? 'Delete the file' : 'Delete the files', danger: true }
     );
   }
 
+  let removed = 0, deleted = 0;
   try {
-    const data = await api('/api/remove_image', {
-      project: projectPayload(), image_id: imageId, delete_file: deleteFile,
-    });
-    state.bitmaps.get(imageId)?.close?.();
-    state.bitmaps.delete(imageId);
-    Backend.forgetPhoto(imageId);
-    if (state.current === imageId) state.current = null;
-    adopt(data);
-    clearDirty();
-    buildFilmstrip();
-    if (state.current) await selectImage(state.current, true);
-    renderPanels();
-    render();
-    setStatus(data.deleted_file ? 'removed, and deleted the file' : 'removed from the set', 'ok');
+    // one at a time: each call returns the project with that photo gone, and
+    // the next is made against it
+    for (const im of ims) {
+      const data = await api('/api/remove_image', {
+        project: projectPayload(), image_id: im.id, delete_file: deleteFile && owned.includes(im),
+      });
+      state.bitmaps.get(im.id)?.close?.();
+      state.bitmaps.delete(im.id);
+      Backend.forgetPhoto(im.id);
+      filmPick.ids.delete(im.id);
+      if (state.current === im.id) state.current = null;
+      adopt(data);
+      clearDirty();
+      removed++;
+      if (data.deleted_file) deleted++;
+    }
   } catch (err) {
-    setStatus(`remove failed: ${err.message}`, 'bad');
+    setStatus(`remove failed after ${removed} of ${ims.length}: ${err.message}`, 'bad');
+  }
+  buildFilmstrip();
+  if (state.current) await selectImage(state.current, true);
+  renderPanels();
+  render();
+  if (removed === ims.length) {
+    const what = removed === 1 ? 'removed' : `removed ${removed} photos`;
+    setStatus(deleted ? `${what}, and deleted ${deleted === 1 ? 'the file' : `${deleted} files`}`
+      : `${what} from the set`, 'ok');
   }
 }
 
@@ -3720,6 +3744,12 @@ window.addEventListener('keydown', (ev) => {
     return;
   }
 
+  if ((k === 'delete' || k === 'backspace') && filmPick.ids.size
+      && $('filmstrip').matches(':hover')) {
+    ev.preventDefault();
+    removeImages([...filmPick.ids]);
+    return;
+  }
   if (k === 'delete' || k === 'backspace') {
     const im = currentImage();
     if (im && state.hover) {
@@ -3940,22 +3970,77 @@ function imageStatus(im) {
   return { color: 'var(--warn)', text: `${Object.keys(im.observations).length} pts` };
 }
 
+/** Photos picked in the filmstrip with Ctrl/Shift-click, for removing several
+ *  at once. Separate from state.current: Ctrl-click picks a photo without
+ *  opening it, the way a file manager does. */
+const filmPick = { ids: new Set(), anchor: null };
+
+function prunedPicks() {
+  const live = new Set(state.project.images.map((i) => i.id));
+  for (const id of [...filmPick.ids]) if (!live.has(id)) filmPick.ids.delete(id);
+  if (filmPick.anchor && !live.has(filmPick.anchor)) filmPick.anchor = null;
+  return filmPick.ids;
+}
+
+function onFilmClick(ev, id) {
+  const order = state.project.images.map((i) => i.id);
+  if (ev.shiftKey) {
+    const from = order.indexOf(filmPick.anchor ?? state.current ?? id);
+    const to = order.indexOf(id);
+    const [a, b] = from < 0 ? [to, to] : [Math.min(from, to), Math.max(from, to)];
+    if (!(ev.ctrlKey || ev.metaKey)) filmPick.ids.clear();
+    for (const x of order.slice(a, b + 1)) filmPick.ids.add(x);
+    buildFilmstrip();
+    return;
+  }
+  if (ev.ctrlKey || ev.metaKey) {
+    // the first Ctrl-click starts from the photo on screen, so Ctrl-clicking
+    // one other tile means "these two"
+    if (!filmPick.ids.size && state.current) filmPick.ids.add(state.current);
+    if (filmPick.ids.has(id)) filmPick.ids.delete(id); else filmPick.ids.add(id);
+    filmPick.anchor = id;
+    buildFilmstrip();
+    return;
+  }
+  filmPick.ids.clear();
+  filmPick.anchor = id;
+  selectImage(id, true);
+}
+
 function buildFilmstrip() {
   const strip = $('filmstrip');
+  // Rebuilding the tiles empties the strip, which would throw the scroll back
+  // to the top on every click; keep it, and give each tile its height before
+  // its thumbnail arrives (below) so there is something to scroll back to.
+  let scroll = strip.scrollTop;
+  // the pick bar takes space at the top; leaving its height out of the
+  // offset would shift every tile when it comes or goes
+  const oldBar = strip.querySelector('.filmpickbar');
+  if (oldBar) scroll -= oldBar.offsetHeight + 6;
   strip.innerHTML = '';
+  const picks = prunedPicks();
   // Only worth saying when there is a choice to be wrong about -- see the
   // .film .cam rule for why a single-camera project gets no badge at all.
   const multiCam = new Set(state.project.images.map((i) => i.group)).size > 1;
   for (const im of state.project.images) {
     const st = imageStatus(im);
     const div = document.createElement('div');
-    div.className = 'film' + (im.id === state.current ? ' sel' : '') + (im.enabled ? '' : ' off');
+    div.className = 'film' + (im.id === state.current ? ' sel' : '') + (im.enabled ? '' : ' off')
+      + (picks.has(im.id) ? ' picked' : '');
+    // a fixed aspect ratio makes the tile full height while it loads, and keeps
+    // it there after, so a thumbnail rounded a pixel off the photo's own
+    // ratio cannot nudge the strip either
+    const dims = im.width && im.height
+      ? ` style="aspect-ratio:${im.width}/${im.height};object-fit:cover"` : '';
+    const rmTitle = picks.has(im.id) && picks.size > 1
+      ? `Remove the ${picks.size} selected photos from this project`
+      : 'Remove from this project';
     div.innerHTML =
       // not draggable: dragging a tile hands the browser the thumbnail as a
       // file, which the window drop handler then uploads as a new 220px photo
-      `<img loading="lazy" alt="" draggable="false">` +
+      `<img loading="lazy" alt="" draggable="false"${dims}>` +
       `<canvas class="filmov"></canvas>` +
-      `<button class="rm" title="Remove from this project">&times;</button>` +
+      `<button class="rm" title="${rmTitle}">&times;</button>` +
       `<div class="meta"><span>${st.text}</span>` +
       `<span class="dot" style="background:${st.color}"></span></div>` +
       (multiCam ? `<div class="cam">${escapeHtml(im.group)}</div>` : '');
@@ -3971,9 +4056,22 @@ function buildFilmstrip() {
         img.src = src;
       })
       .catch(() => {});
-    div.onclick = () => selectImage(im.id, true);
-    div.querySelector('.rm').onclick = (ev) => { ev.stopPropagation(); removeImage(im.id); };
+    div.onclick = (ev) => onFilmClick(ev, im.id);
+    div.querySelector('.rm').onclick = (ev) => {
+      ev.stopPropagation();
+      removeImages(picks.has(im.id) && picks.size > 1 ? [...picks] : [im.id]);
+    };
     strip.appendChild(div);
+  }
+
+  if (picks.size > 1) {
+    const rm = document.createElement('button');
+    rm.className = 'smallbtn danger filmpickbar';
+    rm.textContent = `remove ${picks.size} selected`;
+    rm.title = 'Ctrl-click toggles a photo, Shift-click picks a range; Delete with the pointer over the strip does the same';
+    rm.onclick = () => removeImages([...picks]);
+    // first and sticky, so it is in reach wherever the strip is scrolled to
+    strip.prepend(rm);
   }
 
   const add = document.createElement('button');
@@ -3999,6 +4097,8 @@ function buildFilmstrip() {
   const row = document.createElement('div');
   row.id = 'uploadrow';
   strip.appendChild(row);
+  const bar = strip.querySelector('.filmpickbar');
+  strip.scrollTop = Math.max(0, scroll + (bar ? bar.offsetHeight + 6 : 0));
 }
 
 /* -------------------------------------------------------------------- panels */
@@ -4176,7 +4276,7 @@ function renderImagePanel() {
     setStatus('focal unlocked — it will be re-estimated from the control lines', 'ok');
   };
   $('clearlines').onclick = () => { im.axis_lines = []; markDirty(); renderPanels(); render(); };
-  $('removeimg').onclick = () => removeImage(im.id);
+  $('removeimg').onclick = () => removeImages([im.id]);
   const undoOne = $('imgrefineundo');
   if (undoOne) undoOne.onclick = () => revertEdges([im.id]);
   scheduleExif();
