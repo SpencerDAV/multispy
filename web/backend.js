@@ -388,6 +388,19 @@ const Backend = (() => {
     return data;
   }
 
+  /** Replace the open project from a desktop project folder: its .multispy
+   *  text plus the photo and model files picked with it, each as
+   *  { path, bytes } with the path relative to the .multispy's folder. */
+  async function openFolder(projectText, files) {
+    if (!isStatic()) throw new Error('not available in server mode');
+    const data = unwrap(await send(
+      'openFolder', { projectText, files }, files.map((f) => f.bytes),
+      'opening the project folder',
+    ));
+    forgetAllPhotos();
+    return data;
+  }
+
   async function resetProject(name) {
     if (!isStatic()) throw new Error('not available in server mode');
     await send('reset', { name: name || 'untitled' }, [], 'starting a new project');
@@ -410,6 +423,7 @@ const Backend = (() => {
     buildBlend,
     saveBundle,
     openFile,
+    openFolder,
     resetProject,
     download,
   };

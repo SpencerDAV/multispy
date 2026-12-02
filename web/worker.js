@@ -100,11 +100,25 @@ def _ms_open_bundle(tmp_path, is_zip):
         return {"project": webapp.project_payload(_ws.project)}
 
     return _reply(go)
+
+def _ms_open_folder(project_text, manifest_json):
+    import os
+    manifest = json.loads(manifest_json)
+    files = {}
+    for rel, tmp in manifest.items():
+        files[rel] = open(tmp, "rb").read()
+        os.unlink(tmp)
+
+    def go():
+        webapp.open_folder(_ws, project_text, files)
+        return {"project": webapp.project_payload(_ws.project)}
+
+    return _reply(go)
 `;
 
 const NAMES = [
   '_ms_dispatch', '_ms_add_file', '_ms_photo', '_ms_export_zip',
-  '_ms_export_step', '_ms_reset', '_ms_bundle', '_ms_open_bundle',
+  '_ms_export_step', '_ms_reset', '_ms_bundle', '_ms_open_bundle', '_ms_open_folder',
 ];
 
 async function boot({ pyodideUrl, pyBase, modules }) {
@@ -184,6 +198,12 @@ self.onmessage = async (ev) => {
       case 'openBundle':
         reply(fns._ms_open_bundle(stash(ev.data.bytes), !!ev.data.isZip));
         return;
+      case 'openFolder': {
+        const manifest = {};
+        for (const f of ev.data.files) manifest[f.path] = stash(f.bytes);
+        reply(fns._ms_open_folder(ev.data.projectText, JSON.stringify(manifest)));
+        return;
+      }
       case 'reset':
         reply(fns._ms_reset(ev.data.name || 'untitled'));
         return;

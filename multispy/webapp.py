@@ -1067,6 +1067,75 @@ def open_bundle(workspace: Workspace, data: bytes) -> Project:
     return project
 
 
+def _basename(path: str) -> str:
+    # either separator: a desktop project saved on Windows may carry
+    # backslashes, and the browser build runs on a POSIX filesystem
+    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def open_folder(workspace: Workspace, project_text: str, files: dict[str, bytes]) -> Project:
+    """Replace a workspace from a desktop project folder the user picked.
+
+    ``files`` maps each file's path relative to the folder holding the
+    ``.multispy`` to its bytes. A desktop project names its photos and models
+    by paths relative to that folder, so most match directly. One that does not
+    -- an absolute path from another machine, or a photo that was moved -- is
+    matched by file name when exactly one picked file has that name, and the
+    project is rewritten to point at it. Anything still unmatched stays as it
+    was, and the payload's per-image ``exists`` flags say which.
+    """
+    data = json.loads(project_text)
+    by_rel = {k.replace("\\", "/").lstrip("/"): k for k in files}
+    by_name: dict[str, list[str]] = {}
+    for rel in by_rel:
+        by_name.setdefault(_basename(rel).lower(), []).append(rel)
+
+    wanted: dict[str, str] = {}  # rel path inside the workspace -> key in files
+
+    def place(path: str | None) -> str | None:
+        if not path:
+            return path
+        rel = path.replace("\\", "/")
+        if rel.startswith("./"):
+            rel = rel[2:]
+        if rel in by_rel:
+            wanted[rel] = by_rel[rel]
+            return rel
+        hits = by_name.get(_basename(path).lower(), [])
+        if len(hits) == 1:
+            wanted[hits[0]] = by_rel[hits[0]]
+            return hits[0]
+        return path
+
+    for image in data.get("images", []):
+        image["path"] = place(image.get("path"))
+    templates = data.get("templates") or {}
+    for template in templates.values() if isinstance(templates, dict) else templates:
+        template["mesh_path"] = place(template.get("mesh_path"))
+
+    root = workspace.root
+    if root.exists():
+        for item in sorted(root.rglob("*"), reverse=True):
+            item.unlink() if item.is_file() else item.rmdir()
+    root.mkdir(parents=True, exist_ok=True)
+    base = str(root.resolve())
+    for rel, key in wanted.items():
+        target = (root / rel).resolve()
+        if not str(target).startswith(base):
+            raise ValueError(f"refusing a file that escapes the project: {rel}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(files[key])
+
+    project = Project.from_dict(data)
+    project.path = root / "project.multispy"
+    project.save()
+    workspace.project = project
+    workspace.display_cache.clear()
+    workspace.mesh_cache.clear()
+    workspace.last_report = None
+    return project
+
+
 def blank_workspace(root: str | Path = "/workspace", name: str = "untitled") -> Workspace:
     """An empty project in a fresh folder, ready to have photos dropped on it.
 

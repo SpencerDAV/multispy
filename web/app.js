@@ -1095,12 +1095,66 @@ async function saveNow() {
 
 /** Open a .multispy, or a zip of one with its photos. Static mode only. */
 async function openProjectFile(file) {
+  return openProjectWith(file.name, () => Backend.openFile(file));
+}
+
+/** Open a desktop project from its folder, or from a .multispy picked together
+ *  with its photos. The browser cannot read a folder it was not handed, so a
+ *  bare .multispy alone never finds the photos beside it on disk -- the user
+ *  has to give the folder (or the files) and this sends the ones the project
+ *  names. Static mode only. */
+async function openProjectFolder(fileList) {
+  const all = [...fileList];
+  const relOf = (f) => (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+  // the shallowest .multispy is the project; prefer the canonical name, so a
+  // stray backup or a nested project never wins over it
+  const projects = all.filter((f) => /\.multispy$/i.test(f.name))
+    .sort((a, b) => (relOf(a).split('/').length - relOf(b).split('/').length)
+      || ((b.name === 'project.multispy') - (a.name === 'project.multispy')));
+  if (!projects.length) {
+    setStatus('no .multispy file in what was picked', 'bad');
+    return;
+  }
+  const proj = projects[0];
+  const projRel = relOf(proj);
+  const prefix = projRel.slice(0, projRel.length - proj.name.length);
+  const text = await proj.text();
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (err) {
+    setStatus(`could not read ${proj.name}: ${err.message}`, 'bad');
+    return;
+  }
+
+  /* Read only the files the project names -- a desktop project folder also
+   * holds exports, backups and anchor dumps that can dwarf the photos. Match
+   * on file name; the Python side settles which path each one belongs at. */
+  const base = (p) => String(p || '').replace(/\\/g, '/').split('/').pop().toLowerCase();
+  const want = new Set();
+  for (const im of parsed.images || []) if (im.path) want.add(base(im.path));
+  for (const t of Object.values(parsed.templates || {})) if (t.mesh_path) want.add(base(t.mesh_path));
+  const picked = all.filter((f) => f !== proj && want.has(f.name.toLowerCase()));
+
+  const label = prefix ? prefix.replace(/\/$/, '') : proj.name;
+  return openProjectWith(label, async () => {
+    const files = [];
+    for (const f of picked) {
+      const rel = relOf(f);
+      files.push({
+        path: rel.startsWith(prefix) ? rel.slice(prefix.length) : f.name,
+        bytes: await f.arrayBuffer(),
+      });
+    }
+    return Backend.openFolder(text, files);
+  });
+}
+
+async function openProjectWith(label, load) {
   if (state.dirty && !(await askConfirm(
     'This project has unsaved changes.\n\nOpen anyway? The unsaved changes here are lost.',
     { ok: 'Open anyway', danger: true }))) return;
   try {
-    setStatus(`opening ${file.name}…`);
-    const data = await Backend.openFile(file);
+    setStatus(`opening ${label}…`);
+    const data = await load();
     for (const bmp of state.bitmaps.values()) bmp.close?.();
     state.bitmaps.clear();
     state.meshes.clear();
@@ -1521,6 +1575,10 @@ function renderStaticProjectMenu(menu) {
     + '<div class="head">Open</div>'
     + '<div class="newrow"><button class="smallbtn" id="projopen" style="flex:1">'
     + 'choose a .multispy or .zip…</button></div>'
+    + '<div class="newrow"><button class="smallbtn" id="projfolder" style="flex:1">'
+    + 'choose a desktop project folder…</button></div>'
+    + '<div class="msg" style="margin:4px 2px">A bare .multispy brings only the marks. '
+    + 'Pick its folder, or the .multispy together with its photos, to bring those too.</div>'
     + '<div class="head">New</div>'
     + '<div class="newrow"><button class="smallbtn" id="projnew" style="flex:1">'
     + 'start an empty project</button></div>'
@@ -1546,6 +1604,7 @@ function renderStaticProjectMenu(menu) {
     }
   };
   $('projopen').onclick = () => $('projectinput').click();
+  $('projfolder').onclick = () => $('folderinput').click();
   $('projnew').onclick = async () => {
     const name = await askText('Name for the new project:', 'untitled');
     if (name === null) return;
@@ -8156,8 +8215,17 @@ function updateShowButton() {
 $('showmenu').addEventListener('change', updateShowButton);
 updateShowButton();
 $('projectinput').onchange = (ev) => {
-  if (ev.target.files.length) openProjectFile(ev.target.files[0]);
+  const files = [...ev.target.files];
   ev.target.value = '';
+  if (!files.length) return;
+  // a .multispy picked together with its photos opens like a folder
+  if (files.length > 1) openProjectFolder(files);
+  else openProjectFile(files[0]);
+};
+$('folderinput').onchange = (ev) => {
+  const files = [...ev.target.files];
+  ev.target.value = '';
+  if (files.length) openProjectFolder(files);
 };
 
 window.addEventListener('resize', resizeCanvas);
