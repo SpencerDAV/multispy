@@ -75,6 +75,12 @@ const state = {
   // apply to the body for as long as it is in the project, not for the second
   // the status strip holds one line.
   arrayBuild: null,
+  // weld sensors the field-of-view check convicted. Off by default and worth
+  // keeping off: a convicted sensor cannot stand out in a rigid body's
+  // residuals, it just pulls the pose. On for a file whose nominals are stale
+  // enough that the check convicts sensors whose transforms are sound, where
+  // the choice is a rough array or none.
+  arrayIncludeAll: false,
   refine: null,        // the latest edge-alignment outcomes, per image
   planeDraw: null,     // {id, idx} while a surface's corners are being clicked
   /* The mark a right-click has just removed, as {point, image}. The click that
@@ -5910,7 +5916,9 @@ async function buildSensorArray(file) {
   setStatus(`welding ${file.name}…`);
   try {
     const text = await file.text();
-    const data = await api('/api/build_sensor_array', { project: projectPayload(), text });
+    const data = await api('/api/build_sensor_array',
+                           { project: projectPayload(), text,
+                             include_all: !!state.arrayIncludeAll });
     adopt(data);
     const build = data.build || {};
     const install = data.install || {};
@@ -6165,6 +6173,12 @@ function renderObjectsPanel() {
         + `a number differing only in the two digits after the dash. `
         + `One placement puts all of them, and the body's pose is the transform between part `
         + `space and this reconstruction.</div>`
+        + `<label class="toggle" title="The check compares the file's transforms against the `
+        + `file's own nominals, so stale nominals convict sensors whose transforms are fine. `
+        + `Allowing them in gives a rougher array rather than no array: a convicted sensor `
+        + `drags the whole pose, because a rigid body cannot flex."`
+        + `><input type="checkbox" id="arrayall"${state.arrayIncludeAll ? ' checked' : ''}>`
+        + ` weld sensors the field-of-view check convicts</label>`
         + arrayBuildHtml();
 
   if (!tpls.length) {
@@ -6469,6 +6483,10 @@ function wireObjectsPanel(el) {
   $('addmodel').onclick = () => $('modelinput').click();
   const array = $('buildarray');
   if (array) array.onclick = () => $('arrayinput').click();
+  const arrayAll = $('arrayall');
+  if (arrayAll) {
+    arrayAll.onchange = (e) => { state.arrayIncludeAll = e.target.checked; };
+  }
 
   for (const btn of el.querySelectorAll('[data-setpart]')) {
     btn.onclick = (ev) => {

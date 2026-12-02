@@ -48,6 +48,7 @@ from multispy.project import CameraGroup, ImageView, Project, TiePoint, anchor_k
 from multispy.sensorarray import (
     ARRAY_INSTANCE,
     ARRAY_TEMPLATE,
+    EVERY_VERDICT,
     build_array,
     part_substitutes,
     fit_from_anchors,
@@ -432,6 +433,72 @@ def test_a_part_number_of_another_shape_is_never_substituted():
         )
         assert not build.substituted, build.substituted
         assert set(build.missing_models) == {"TEST-600", "TEST-400"}, build.missing_models
+
+
+# ------------------------------------------- building in spite of the verdicts
+#
+# The field-of-view check compares the file's transforms against the file's own
+# nominals. Stale nominals therefore convict sensors whose transforms are
+# sound, and on such a file the default refuses every sensor and produces
+# nothing. EVERY_VERDICT is the way out: a rough array rather than no array.
+
+
+def test_every_verdict_welds_a_convicted_sensor_and_says_so():
+    with tempfile.TemporaryDirectory() as d:
+        text = export_text(shift={"200003": (900.0, 0.0, 0.0)})
+        imported = read_export(text)
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+
+        strict = build_array(imported.sensors, report, mesh_for=mesh_for(model_dir(Path(d))),
+                             depth_axis=0, use_measured_frames=False)
+        assert "200003" in strict.skipped, "the default let a convicted sensor in"
+
+        loose = build_array(imported.sensors, report, mesh_for=mesh_for(model_dir(Path(d))),
+                            include=EVERY_VERDICT, depth_axis=0, use_measured_frames=False)
+        assert "200003" not in loose.skipped, "EVERY_VERDICT still refused it"
+        assert len(loose.members) == len(strict.members) + 1
+        # the verdict is kept on the member, which is what separates this from
+        # throwing the diagnosis away: the sensor can still be convicted later
+        member = next(m for m in loose.members if m.serial == "200003")
+        assert member.verdict == SUSPECT, f"verdict lost: {member.verdict!r}"
+        warned = " ".join(loose.warnings)
+        assert "200003" in warned and "convicted" in warned,             f"a convicted sensor was welded in silently: {loose.warnings}"
+        # and a clean build must not carry that warning
+        clean = build_array(read_export(export_text()).sensors,
+                            diagnose(read_export(export_text()).sensors, tol=TOL, warn=WARN),
+                            mesh_for=mesh_for(model_dir(Path(d))),
+                            include=EVERY_VERDICT, depth_axis=0, use_measured_frames=False)
+        assert not any("convicted" in w for w in clean.warnings), clean.warnings
+
+
+def test_an_empty_build_says_which_dead_end_it_was():
+    with tempfile.TemporaryDirectory() as d:
+        # every sensor convicted: the models are all present, so the only
+        # reason is the verdicts, and the advice must be about them
+        shifts = {s: (900.0, 0.0, 0.0) for s, _c, _st, _p in SENSORS}
+        imported = read_export(export_text(shift=shifts))
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+        build = build_array(imported.sensors, report, mesh_for=mesh_for(model_dir(Path(d))),
+                            depth_axis=0, use_measured_frames=False)
+        assert not build.ok and not build.members
+        warned = " ".join(build.warnings)
+        assert "field of view" in warned, warned
+        assert "every verdict allowed in" in warned,             f"nothing told the reader how to get an array out of it: {build.warnings}"
+
+
+def test_an_unrecognisable_part_number_says_no_substitute_was_possible():
+    with tempfile.TemporaryDirectory() as d:
+        # TEST-600 is not ABC-WXYZ, so the reason is not "we looked and found
+        # nothing" but "we could not look"
+        imported = read_export(export_text())
+        report = diagnose(imported.sensors, tol=TOL, warn=WARN)
+        empty = Path(d) / "empty"
+        empty.mkdir()
+        build = build_array(imported.sensors, report, mesh_for=mesh_for(empty),
+                            depth_axis=0, use_measured_frames=False)
+        reason = build.skipped[SENSORS[0][0]]
+        assert "ABC-WXYZ" in reason, reason
+        assert "no substitute could be looked for" in reason, reason
 
 
 def test_the_array_mesh_round_trips_through_a_file():

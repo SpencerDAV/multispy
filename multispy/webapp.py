@@ -975,7 +975,17 @@ class Workspace:
                         return str(found)
                 return None
 
-            include = tuple(body.get("include") or (sensors.CONSISTENT, sensors.EDGE))
+            # "include_all" is the client's switch for a file whose nominals
+            # are stale enough to convict sensors that are fine. It admits
+            # every verdict but keeps the diagnosis, so each member still
+            # carries what the check made of it -- unlike "trust_file", which
+            # does not run the check at all and leaves nothing to convict a
+            # sensor with later.
+            include = tuple(
+                body.get("include")
+                or (sensorarray.EVERY_VERDICT if body.get("include_all")
+                    else (sensors.CONSISTENT, sensors.EDGE))
+            )
             build = sensorarray.build_array(
                 imported.sensors,
                 None if body.get("trust_file") else filed,

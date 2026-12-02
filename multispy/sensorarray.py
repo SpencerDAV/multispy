@@ -88,7 +88,17 @@ import numpy as np
 
 from .geometry import SolvedCamera, similarity_fit, triangulate_views
 from .mesh import FEATURE_ANGLE_DEG, Mesh, load_mesh
-from .sensors import CONSISTENT, EDGE, CalibrationReport, SensorClaim, infer_depth_axis, session_key
+from .sensors import (
+    CONSISTENT,
+    EDGE,
+    EXPLAINED,
+    SUSPECT,
+    UNTESTABLE,
+    CalibrationReport,
+    SensorClaim,
+    infer_depth_axis,
+    session_key,
+)
 
 PART_NUMBER_RE = re.compile(r"^(9[12][067])-(\d\d)(\d\d)$")
 """A sensor part number as these exports write them: ABC-WXYZ, all digits, with
@@ -117,6 +127,18 @@ def part_substitutes(part: str) -> list[str]:
         return []
     abc, wx, yz = m.groups()
     return [f"{abc}-{n:02d}{yz}" for n in range(100) if f"{n:02d}" != wx]
+
+
+EVERY_VERDICT = (CONSISTENT, EDGE, EXPLAINED, SUSPECT, UNTESTABLE)
+"""Every verdict :func:`multispy.sensors.diagnose` can return.
+
+Passed as ``include`` to weld the whole file regardless of what the
+field-of-view check made of it. The check still runs and each member still
+carries its verdict, so a residual can convict a sensor afterwards -- which is
+the difference between this and ``report=None``, where nothing is known about
+any of them. It is a worse array than the default and sometimes the only one
+available: a file whose nominals are stale convicts sensors whose transforms
+are fine, and no array at all answers no questions."""
 
 
 ARRAY_TEMPLATE = "tpl_sensor_array"
@@ -579,7 +601,18 @@ def build_array(
                             f"see -- this picks by number and cannot tell them apart"
                         )
             else:
-                out.skipped[claim.serial] = f"no model file for part number {part!r}"
+                why = f"no model file for part number {part!r}"
+                if not part_substitutes(part):
+                    # the difference between "we looked and there was nothing"
+                    # and "we could not even look" is the whole diagnosis here:
+                    # a part number the rule does not recognise gets no
+                    # substitutes at all, and saying only "no model file" sends
+                    # someone hunting for a file that would not have been used.
+                    why += (
+                        f", and {part!r} is not of the form ABC-WXYZ (A=9, B=1 or 2, "
+                        f"C=0, 6 or 7), so no substitute could be looked for either"
+                    )
+                out.skipped[claim.serial] = why
                 if part not in out.missing_models:
                     out.missing_models.append(part)
                 continue
@@ -642,6 +675,25 @@ def build_array(
             "no sensor survived into the array: "
             + "; ".join(f"{k} ({v})" for k, v in sorted(out.skipped.items()))
         )
+        # Which of the two dead ends it was decides what to do about it, and
+        # the list above is long enough that nobody should have to count it.
+        convicted = sum(1 for v in out.skipped.values() if "field of view" in v)
+        if convicted:
+            out.warnings.append(
+                f"{convicted} of them for their field of view alone. That check compares the "
+                "file's transforms against its own nominals, so a file with stale nominals "
+                "convicts sensors whose transforms are fine. Build again with every verdict "
+                "allowed in to get an array out of it -- a rough one, and the only one on "
+                "offer"
+            )
+        if out.missing_models:
+            out.warnings.append(
+                "the models it could not find were "
+                + ", ".join(out.missing_models)
+                + ". Each has to be in the project, or in its models/ folder, as a file "
+                "named for its part number or for one differing only in the two digits "
+                "after the dash"
+            )
         return out
 
     out.mesh = Mesh(
@@ -659,6 +711,26 @@ def build_array(
         f"reconstruction's world, and three anchors anywhere on it fix all six degrees of "
         f"freedom -- on a {out.span:.0f} mm body, not a 170 mm one"
     )
+    # Admitted on a verdict the default would have refused. Said as a warning
+    # rather than left to the per-member verdicts, because the cost is not
+    # local to those sensors: the body is rigid, so a sensor the file puts half
+    # a metre out pulls the whole array's pose towards itself, and the array's
+    # own residuals cannot then single it out -- the error has been spread over
+    # every member. The verdicts are still on the members, so a sensor can be
+    # convicted afterwards and the array rebuilt without it.
+    admitted = sorted(
+        {m.serial: m.verdict for m in out.members if m.verdict not in ("", CONSISTENT, EDGE)}
+        .items()
+    )
+    if admitted:
+        out.warnings.append(
+            f"{len(admitted)} sensor(s) the field-of-view check convicted were welded in "
+            "anyway: "
+            + "; ".join(f"{serial} ({verdict})" for serial, verdict in admitted)
+            + ". A rigid body cannot flex, so each of them drags the whole array's pose "
+            "rather than standing out in its residual. Read the pose as a rough locate "
+            "and rebuild without them once you know which marks to trust"
+        )
     if len(out.sessions) > 1:
         out.warnings.append(
             f"these sensors come from {len(out.sessions)} calibration sessions "

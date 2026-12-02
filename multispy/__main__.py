@@ -226,7 +226,15 @@ def main(argv: list[str] | None = None) -> int:
     p_array.add_argument(
         "--trust-file",
         action="store_true",
-        help="weld in every sensor, including the ones the field-of-view test convicts",
+        help="do not run the field-of-view test at all, and weld in every sensor",
+    )
+    p_array.add_argument(
+        "--include-all",
+        action="store_true",
+        help=(
+            "weld in every sensor but still run the test, so each member carries its "
+            "verdict. Prefer this to --trust-file when the nominals are stale"
+        ),
     )
     p_array.add_argument(
         "--anchors-in-solve",
@@ -369,6 +377,10 @@ def main(argv: list[str] | None = None) -> int:
             imported.sensors,
             None if args.trust_file else filed,
             mesh_for=mesh_for,
+            include=(
+                sensorarray.EVERY_VERDICT if args.include_all
+                else (sensors.CONSISTENT, sensors.EDGE)
+            ),
             depth_axis=args.depth_axis,
             roll=args.roll,
             model_frame_override=override,

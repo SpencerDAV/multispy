@@ -1010,11 +1010,24 @@ say. A part with neither a model nor a substitute is named so you know what to
 go and find. A part number of any other shape is never substituted,
 however close a neighbour looks.
 
-**Who is allowed in.** Only the sensors the field-of-view check did not convict.
-A rigid body cannot flex, so a sensor the file puts half a metre out does not
-stand out — it drags the whole array's pose, which is the one number this is
-for. The three sensors from the 2015 session on the rear-module cell are listed
-with their reasons instead of welded in.
+**Who is allowed in.** By default, only the sensors the field-of-view check did
+not convict. A rigid body cannot flex, so a sensor the file puts half a metre
+out does not stand out — it drags the whole array's pose, which is the one
+number this is for. The three sensors from the 2015 session on the rear-module
+cell are listed with their reasons instead of welded in.
+
+That default has a failure mode worth knowing. The check compares the file's
+transforms against the file's *own* nominals, so a file with stale nominals
+convicts sensors whose transforms are fine — and on a bad enough file it
+convicts all of them and the build produces nothing. **weld sensors the
+field-of-view check convicts** in the panel, `--include-all` on the command
+line, admits every verdict and gives a rough array instead of none. The check
+still runs and each member keeps its verdict, so a sensor can be convicted
+afterwards from the array's own residuals and the array rebuilt without it;
+that is what separates it from `--trust-file`, which does not run the check at
+all and leaves nothing to convict anyone with. Every sensor admitted this way
+is named in a warning, because the cost is not local to it: the pose it drags
+is the whole array's, and the residuals cannot then say which member did it.
 
 **Its marks stay out of the solve** unless you say otherwise. A marked body is
 normally evidence about where the cameras are, but this body's shape came out of
