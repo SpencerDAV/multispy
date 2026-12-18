@@ -85,7 +85,11 @@
   .toggle input { accent-color: var(--accent); }
 
   /* ------------------------------------------------------------- body */
-  #body { display: grid; grid-template-columns: 150px 1fr 310px; min-height: 0; }
+  /* The row is pinned to the space there is. Left to size itself it grows with
+     the side panel or the canvas and never comes back, and the 3D view is then
+     drawn centred on a canvas thousands of pixels tall: off screen, so blank. */
+  #body { display: grid; grid-template-columns: 150px 1fr 310px;
+          grid-template-rows: minmax(0, 1fr); min-height: 0; }
 
   /* ---------------------------------------------------------- filmstrip */
   #filmstrip { background: var(--surface); border-right: 1px solid var(--border); overflow-y: auto; padding: 6px; }
@@ -130,6 +134,19 @@
     background: #000a; border: 1px solid var(--border); border-radius: 5px;
     color: var(--text-dim); font-size: 11px; pointer-events: none; max-width: 60%;
   }
+  /* placing a model from two clicks: the question it is asking, then its
+   * answer, over the photo because that is where the answer is judged */
+  #placebar {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 6; max-width: min(640px, calc(100% - 24px)); padding: 8px 12px;
+    background: var(--surface); border: 1px solid var(--accent); border-radius: 6px;
+    font-size: 12px; line-height: 1.45; box-shadow: 0 4px 18px #0008;
+  }
+  #placebar[hidden] { display: none; }
+  #placebar.weak { border-color: #e8c33a; }
+  #placebar.failed { border-color: var(--bad); }
+  #placebar .why { color: var(--text-dim); margin: 3px 0 0; padding-left: 16px; }
+  #placebar .acts { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
   #zoombadge {
     position: absolute; right: 10px; bottom: 10px; padding: 4px 8px;
     background: #000a; border: 1px solid var(--border); border-radius: 5px;
@@ -664,6 +681,8 @@
           </select>
           <button class="smallbtn" id="v3-solid"
                   title="Draw the CAD bodies as shaded surfaces with hidden lines removed, every triangle of them, instead of as a thinned wireframe. Needs WebGL.">solid</button>
+          <button class="smallbtn" id="v3-cameras"
+                  title="Show or hide the photo cameras, so the CAD bodies are not buried under them (C). Nothing is changed in the solve.">cameras</button>
           <button class="smallbtn" id="v3-orbit"
                   title="T switches between turntable (horizontal drag turns about world Z) and free tumble (horizontal drag turns about whatever is up on screen). Neither is clamped at the poles.">turntable</button>
           <span class="roll" id="v3-roll" hidden></span>
@@ -674,6 +693,7 @@
           <button class="smallbtn" id="v3-close">close</button>
         </div>
       </div>
+      <div id="placebar" hidden></div>
       <div id="hint"></div>
       <div id="zoombadge"></div>
       <div id="dropzone">Drop photos, or a CAD model (OBJ / STL / PLY)</div>

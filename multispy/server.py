@@ -259,7 +259,9 @@ class Handler(BaseHTTPRequestHandler):
             # shared workspace. What stays here is the server-only part: a
             # projects directory, a folder on disk to export into, and photos
             # linked from elsewhere on the machine.
-            if url.path in webapp.SHARED_ROUTES:
+            if url.path in webapp.READ_ONLY_SLOW:
+                self._send_json(self.state.workspace.handle(url.path, body))
+            elif url.path in webapp.SHARED_ROUTES:
                 with self.state.lock:
                     self._send_json(self.state.workspace.handle(url.path, body))
             elif url.path == "/api/export":

@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import (
+    bodyfit,
     cadguard,
     calibfile,
     exif,
@@ -66,6 +67,8 @@ SHARED_ROUTES = frozenset(
         "/api/part_fit",
         "/api/place_part",
         "/api/edge_refine",
+        "/api/place_body",
+        "/api/keep_body",
         "/api/edge_revert",
         "/api/origin_uncertainty",
         "/api/check_calibration",
@@ -84,6 +87,10 @@ SHARED_ROUTES = frozenset(
 Everything outside this set needs something only one of them has: a projects
 directory on disk, a folder to export into, or a browser download.
 """
+
+READ_ONLY_SLOW = frozenset({"/api/place_body"})
+"""Shared routes that take seconds and never touch the open project, so the
+server answers them without the lock and the photos keep loading meanwhile."""
 
 
 # --------------------------------------------------------------------------
@@ -853,6 +860,28 @@ class Workspace:
                 self.save()
                 out["project"] = project_payload(self.project)
             return out
+
+        # Fitting a CAD model to the photos from two clicks. Looks and answers;
+        # it changes nothing, which is what lets the server run it without
+        # holding the project for the twenty seconds it takes, and what makes a
+        # weak answer something to show rather than something to undo.
+        if route == "/api/place_body":
+            project = Project.from_dict(body["project"], path=self.project.path)
+            template = project.templates.get(body.get("template"))
+            if template is None:
+                raise KeyError("unknown template")
+            result = bodyfit.place_body(
+                project, template, self.geometry_for(project, template),
+                str(body.get("image")), body.get("clicks") or [],
+            )
+            return {"placement": result.to_dict()}
+
+        if route == "/api/keep_body":
+            project = self.adopt(body["project"])
+            inst = bodyfit.keep_placement(
+                project, body["placement"], instance=body.get("instance"))
+            self.save()
+            return {"project": project_payload(self.project), "instance": inst.id}
 
         # The lasting half of the CAD guard, and its own route because it is a
         # different kind of act from /api/check_cad: that one looks and must not

@@ -47,8 +47,10 @@ PY_MODULES = (
     "project",
     "exif",
     "solve",
+    "jacobian",
     "part",
     "edgefit",
+    "bodyfit",
     "uncertainty",
     "sensors",
     "calibfile",
@@ -202,6 +204,7 @@ def copy_samples(put) -> list[dict]:
             "images": len(project.get("images", [])),
             "points": len(project.get("points", [])),
             "photos": photos,
+            "objects": sum(1 for o in project.get("instances", []) if o.get("R") and o.get("t")),
             "bytes": path.stat().st_size,
         })
     return entries

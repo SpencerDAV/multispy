@@ -83,6 +83,10 @@ const state = {
   arrayIncludeAll: false,
   refine: null,        // the latest edge-alignment outcomes, per image
   planeDraw: null,     // {id, idx} while a surface's corners are being clicked
+  /* A model being placed from two clicks: {template, image, clicks, busy,
+   * placement, way}. `placement` is the server's answer while it is still only
+   * an answer -- drawn, but in no project until somebody keeps it. */
+  place: null,
   /* The mark a right-click has just removed, as {point, image}. The click that
    * follows one of those is a correction -- "put it back, properly" -- so it
    * re-marks that same point and stays on that same photograph, rather than
@@ -212,6 +216,17 @@ function objectToWorld(inst, template, local) {
 }
 
 const isPlaced = (inst) => !!(inst && inst.R && inst.t);
+
+/** Say that a pose is being set by hand, whatever it was before.
+ *
+ *  Every gesture that moves a body ends here, because a body placed from the
+ *  photos carries a verdict on *that* pose, and dragging it a centimetre makes
+ *  the verdict a claim about somewhere it no longer is. */
+function markHandPosed(inst) {
+  inst.manual = true;
+  inst.pose_in_part_space = partSpaceState().ok;
+  if (inst.fit) inst.fit = { ...inst.fit, verdict: 'moved', reasons: [], others: [] };
+}
 
 /* ------------------------------------------------------------------ the part
 
@@ -350,8 +365,7 @@ function ensurePose(inst, im) {
   if (!pose) return false;
   inst.R = pose.R;
   inst.t = pose.t;
-  inst.manual = true;
-  inst.pose_in_part_space = partSpaceState().ok;
+  markHandPosed(inst);
   return true;
 }
 
@@ -392,8 +406,7 @@ function bringIntoView(inst, im) {
   const depth = Math.max(0.2, bodyDepth(inst, im) || 2.0);
   const pivot = pivotWorld(inst);
   for (let k = 0; k < 3; k++) inst.t[k] += C[k] + fwd[k] * depth - pivot[k];
-  inst.manual = true;
-  inst.pose_in_part_space = partSpaceState().ok;
+  markHandPosed(inst);
   markDirty();
   return true;
 }
@@ -674,8 +687,7 @@ function rotateSteps(inst, axisKey, deg) {
   const axis = turnAxisWorld(inst, axisKey);
   if (!axis) return;
   rotateInPlace(inst, axis, (deg * Math.PI) / 180);
-  inst.manual = true;
-  inst.pose_in_part_space = partSpaceState().ok;
+  markHandPosed(inst);
   markDirty();
 }
 
@@ -1239,6 +1251,13 @@ async function openProjectWith(label, load) {
     renderPanels();
     syncViewer();
     render();
+    // a finished layout sent without its photos has nothing to show on the
+    // photo page, so open it where there is something to look at
+    if (!state.project.images.length && instanceList().some(isPlaced)) {
+      toggleViewer(true);
+      Viewer3D.setMode('scene');
+      updateViewerBar();
+    }
 
     /* Both halves of "what came with this project", because a bare
      * `.multispy` has neither its photos nor its models and only the photos
@@ -1400,14 +1419,17 @@ const STEP_SHAPE_CHOICES = [
 async function exportStepNow(choose) {
   try {
     let shape = 'none';
-    if (choose) {
+    // a layout with no photos is nothing but its bodies, so a file without
+    // their shapes would be an empty-looking one: ask, with solids suggested
+    const bodiesOnly = !state.project.images.length && instanceList().some(isPlaced);
+    if (choose || bodiesOnly) {
       shape = await askPick(
         'How should the CAD bodies travel in scene.step?\n\n'
         + 'Either way every body is a named node at its solved pose, so your '
         + 'own CAD model of it drops in on the other side. This is only about '
         + 'whether its geometry goes into the file as well.',
         STEP_SHAPE_CHOICES,
-        'wireframe',
+        bodiesOnly ? 'brep' : 'wireframe',
         'Write',
       );
       if (shape === null) return;
@@ -1724,8 +1746,9 @@ async function fillSampleList() {
 
   host.innerHTML = items.map((s, i) =>
     `<div class="pr" data-sample="${i}"><span>${escapeHtml(s.name)}`
-    + `<div class="sub">${s.images} photo(s), ${s.points} tie point(s)</div></span>`
-    + `<span class="sub">${MB(s.bytes)} MB</span></div>`
+    + `<div class="sub">${s.images ? `${s.images} photo(s), ${s.points} tie point(s)`
+      : `${s.objects || 0} placed object(s), no photos`}</div></span>`
+    + `<span class="sub">${s.bytes < 1e5 ? `${Math.ceil(s.bytes / 1e3)} KB` : `${MB(s.bytes)} MB`}</span></div>`
   ).join('');
   for (const row of host.querySelectorAll('[data-sample]')) {
     row.onclick = () => openSample(items[+row.dataset.sample]);
@@ -2024,6 +2047,15 @@ function render() {
   ctx.strokeStyle = '#555c68';
   ctx.lineWidth = 1 / z;
   ctx.strokeRect(0, 0, im.width, im.height);
+
+  if (state.place) {
+    // Nothing but the photo and the models: a video's tie points sit exactly on
+    // the body whose ends have to be found, several hundred deep.
+    if (state.showModels) drawObjectModels(im, z);
+    drawPlacing(im, z);
+    $('zoombadge').textContent = `${im.width}x${im.height}  ${(z * 100).toFixed(0)}%`;
+    return;
+  }
 
   if (state.showGrid) drawGrid(im, z);
   if (state.showOrigin) drawPartOrigin(im, z);
@@ -3194,10 +3226,250 @@ function clearPose(inst) {
   inst.t = null;
   inst.manual = false;
   inst.pose_in_part_space = false;
+  delete inst.fit;
   markDirty();
   renderPanels();
   render();
   setStatus(`${inst.label || inst.id}: pose cleared`, 'ok');
+}
+
+/* ------------------------------------------- placing a model, two clicks */
+
+/** Ask for the two ends of a body in the photo on screen.
+ *
+ *  Two rough clicks are the one thing that did not automate -- which object is
+ *  meant. Distance, tilt, roll and end-for-end all come out of the fit, so the
+ *  order of the clicks does not matter and neither does being 10 px out. */
+function startPlacing(templateId, instanceId = null) {
+  const im = currentImage();
+  const t = templates()[templateId];
+  if (!t) return;
+  if (!im || !im.R || !im.t) {
+    setStatus('this photo is not solved yet - solve the cameras, then place the model', 'warn');
+    return;
+  }
+  if (Viewer3D.isOn()) toggleViewer(false);
+  if (!state.showModels) $('showmodels').click();
+  state.place = { template: templateId, instance: instanceId, image: im.id, clicks: [],
+                  busy: false, placement: null, way: 0 };
+  renderPlaceBar();
+  render();
+}
+
+function endPlacing(why) {
+  state.place = null;
+  renderPlaceBar();
+  render();
+  if (why) setStatus(why);
+}
+
+async function placeClick(im, p) {
+  const job = state.place;
+  if (job.image !== im.id) { job.image = im.id; job.clicks = []; }  // both ends, one photo
+  job.clicks.push([p.x, p.y]);
+  if (job.clicks.length < 2) { renderPlaceBar(); render(); return; }
+  job.busy = true;
+  renderPlaceBar();
+  render();
+  try {
+    const data = await api('/api/place_body', {
+      project: projectPayload(), template: job.template, image: job.image, clicks: job.clicks,
+    });
+    if (state.place !== job) return;   // cancelled while it was thinking
+    job.busy = false;
+    job.placement = data.placement;
+    if (data.placement.verdict === 'good') { await keepPlacement(); return; }
+  } catch (err) {
+    if (state.place !== job) return;
+    job.busy = false;
+    job.placement = { verdict: 'failed', reasons: [err.message], others: [] };
+  }
+  renderPlaceBar();
+  render();
+}
+
+/** The pose on offer: the fit's own answer, or one of its lookalikes. */
+function placementPose(job) {
+  const pl = job.placement;
+  if (!pl || !pl.R) return null;
+  return job.way ? pl.others[job.way - 1] : pl;
+}
+
+/** Put the answer in the project. A scene with no units is resized to the model
+ *  at the same moment, so everything on screen may change size and nothing
+ *  should change place. */
+async function keepPlacement() {
+  const job = state.place;
+  const pose = placementPose(job);
+  const placement = { ...job.placement, R: pose.R, t: pose.t };
+  if (job.way) {
+    // the rest of the list, with the fit's own choice back in it
+    placement.others = [{ R: job.placement.R, t: job.placement.t, worse_by: 0 },
+                        ...job.placement.others.filter((_, i) => i !== job.way - 1)];
+    placement.verdict = 'weak';
+    placement.reasons = ['this way round was picked by eye', ...placement.reasons];
+  }
+  try {
+    pushUndoBefore('place model');
+    const data = await api('/api/keep_body', {
+      project: projectPayload(), placement, instance: job.instance,
+    });
+    adopt(data);
+    clearDirty();
+    state.activeInstance = data.instance;
+    state.activeTemplate = job.template;
+    // Straight on to the next: there are usually several, and dropping back to
+    // the marks would bury the one that has just been placed.
+    state.place = { template: job.template, instance: null, image: job.image, clicks: [],
+                    busy: false, placement: null, way: 0, last: data.instance };
+    const inst = activeInstance();
+    const ok = inst.fit.verdict === 'good';
+    setStatus(`${inst.label || inst.id} placed from ${inst.fit.stats.views} photos`
+      + (inst.fit.set_scale ? ' - the scene now has real units, from this model' : '')
+      + (ok ? '' : ' - marked as uncertain'), ok ? 'ok' : 'warn');
+  } catch (err) {
+    job.busy = false;
+    job.placement = { verdict: 'failed', reasons: [err.message], others: [] };
+  }
+  renderPlaceBar();
+  renderPanels();
+  syncViewer();
+  render();
+}
+
+/** Turn an already placed body to the next orientation that looked plausible. */
+function nextWayRound(inst) {
+  const f = inst.fit;
+  if (!f || !f.others || !f.others.length) return;
+  const [next, ...rest] = f.others;
+  f.others = [...rest, { R: inst.R, t: inst.t, worse_by: 0 }];
+  inst.R = next.R;
+  inst.t = next.t;
+  f.verdict = 'weak';
+  f.reasons = ['this way round was picked by eye'];
+  markDirty();
+  renderPanels();
+  syncViewer();
+  render();
+}
+
+function renderPlaceBar() {
+  const bar = $('placebar');
+  const job = state.place;
+  bar.hidden = !job;
+  bar.className = '';
+  if (!job) { bar.innerHTML = ''; return; }
+  const t = templates()[job.template] || {};
+  const name = `<b>${escapeHtml(t.name || job.template)}</b>`;
+  const btn = (id, label) => `<button class="smallbtn" id="${id}">${label}</button>`;
+  const pl = job.placement;
+  if (job.busy) {
+    bar.innerHTML = `Fitting ${name} to every photo that shows it — usually 15 to 60 seconds…`
+      + `<div class="acts">${btn('plcancel', 'cancel')}</div>`;
+  } else if (!pl) {
+    const last = job.last && instanceList().find((o) => o.id === job.last);
+    const f = last && last.fit;
+    bar.innerHTML = (f && !job.clicks.length
+      ? `<b>${escapeHtml(last.label || last.id)}</b> placed from ${f.stats.views} photos`
+        + `${f.verdict === 'weak' ? ', marked as uncertain' : ''}. `
+        + `To place another, click one of its ends.`
+      : job.clicks.length
+      ? `Now the <b>other end</b> of ${name}, in this same photo.`
+      : `Click <b>one end</b> of ${name}, then the other: the two ends of its long side, `
+        + `in either order. Roughly is fine.`)
+      + `<div class="acts">`
+      + (f && f.others.length && !job.clicks.length ? btn('plturn', 'other way round') : '')
+      + `${btn('plcancel', f ? 'done' : 'cancel')}</div>`;
+  } else {
+    bar.className = pl.verdict;
+    const why = pl.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join('');
+    if (pl.R) {
+      const n = pl.others.length + 1;
+      bar.innerHTML = `${name} is drawn where it fits best, but <b>this one is uncertain</b>:`
+        + `<ul class="why">${why}</ul>`
+        + `<div class="acts">${btn('plkeep', 'keep anyway')}`
+        + (n > 1 ? btn('plnext', `other way round (${job.way + 1} of ${n})`) : '')
+        + `${btn('plagain', 'click again')}${btn('plcancel', 'discard')}</div>`;
+    } else {
+      bar.innerHTML = `Could not place ${name}:<ul class="why">${why}</ul>`
+        + `<div class="acts">${btn('plagain', 'click again')}${btn('plcancel', 'close')}</div>`;
+    }
+  }
+  const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  on('plcancel', () => endPlacing());
+  on('plturn', () => { nextWayRound(activeInstance()); renderPlaceBar(); });
+  on('plkeep', () => keepPlacement());
+  on('plagain', () => startPlacing(job.template, job.instance));
+  on('plnext', () => {
+    job.way = (job.way + 1) % (pl.others.length + 1);
+    renderPlaceBar();
+    render();
+  });
+}
+
+/** The clicks so far, and the proposed pose in whichever photo is up: paging
+ *  through the filmstrip is how an uncertain one is judged. */
+function drawPlacing(im, z) {
+  const job = state.place;
+  const pose = placementPose(job);
+  const mesh = meshFor(job.template);
+  if (pose && mesh && mesh.edges.length) {
+    const body = { R: pose.R, t: pose.t };
+    const size = { unit_scale: job.placement.scale };
+    const screen = mesh.vertices.map((v) => projectWorld(im, objectToWorld(body, size, v)));
+    ctx.beginPath();
+    for (const e of mesh.edges) {
+      const a = screen[e[0]], b = screen[e[1]];
+      if (!a || !b) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+    ctx.strokeStyle = '#e8c33a';
+    ctx.lineWidth = 1.8 / z;
+    ctx.stroke();
+  }
+  if (job.image !== im.id || job.placement) return;
+  ctx.strokeStyle = '#ffd24a';
+  ctx.lineWidth = 2 / z;
+  if (job.clicks.length === 2) {
+    ctx.beginPath();
+    ctx.moveTo(...job.clicks[0]);
+    ctx.lineTo(...job.clicks[1]);
+    ctx.stroke();
+  }
+  for (const c of job.clicks) {
+    ctx.beginPath();
+    ctx.arc(c[0], c[1], 7 / z, 0, 7);
+    ctx.stroke();
+  }
+}
+
+/** How a body placed from the photos came out, for its row in the panel. */
+function fitHtml(inst) {
+  const f = inst.fit;
+  if (f.verdict === 'moved') {
+    return `<div class="note">placed from the photos, then moved by hand - so this is an `
+         + `eye-fit now. Place it again to have it measured.</div>`;
+  }
+  const s = f.stats || {};
+  const span = modelSpanNominal(templateOf(inst)) || 0;
+  let html = `<div class="row"><span class="k">placed from</span><span class="v">`
+    + `${s.views} photos</span></div>`;
+  if (s.repeat !== undefined) {
+    html += `<div class="row"><span class="k" title="The same fit made twice, from alternate photos. `
+      + `How far apart the two came out.">repeats within</span><span class="v">`
+      + `${(s.repeat * span).toPrecision(2)} ${escapeHtml(nominalUnits())}, `
+      + `${s.repeat_deg.toFixed(1)}°</span></div>`;
+  }
+  if (f.verdict === 'weak') {
+    html += `<div class="note bad">Uncertain: ${f.reasons.map(escapeHtml).join('; ')}.</div>`;
+  }
+  html += `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">`
+    + ((f.others || []).length ? `<button class="smallbtn" id="fitnext" title="Try the next `
+      + `orientation that looked plausible: the other end first, or another face up">`
+      + `other way round</button>` : '')
+    + `<button class="smallbtn" id="fitagain">place again</button></div>`;
+  return html;
 }
 
 /* ------------------------------------------------------- anchor marking */
@@ -3377,6 +3649,13 @@ canvas.addEventListener('mousedown', (ev) => {
   if (ev.button === 1 || state.spaceDown || ev.altKey) {
     state.drag = { kind: 'pan', sx: ev.clientX, sy: ev.clientY,
                    px: state.view.panX, py: state.view.panY };
+    return;
+  }
+  // Placing a model asks for two clicks and means nothing else by them, so it
+  // comes before every mode -- but after panning, which is how you get to the
+  // far end of a body that does not fit on screen.
+  if (state.place && !state.place.busy && !state.place.placement) {
+    if (ev.button === 0) placeClick(im, p);
     return;
   }
   // Pose mode claims the press before hit testing: while posing, the only
@@ -3633,8 +3912,7 @@ window.addEventListener('mousemove', (ev) => {
       } else {
         nudgeInPlane(inst, im, dx, dy);
       }
-      inst.manual = true;
-      inst.pose_in_part_space = partSpaceState().ok;
+      markHandPosed(inst);
       d.last = p;
     }
   } else if (d.kind === 'moveline') {
@@ -3740,6 +4018,7 @@ window.addEventListener('keydown', (ev) => {
   if (k === 'enter') { ev.preventDefault(); solveNow(); return; }
   if (k === '?' || (k === '/' && ev.shiftKey)) { ev.preventDefault(); openDocs(); return; }
 
+  if (k === 'escape' && state.place) { endPlacing('placing cancelled'); return; }
   if (k === 'escape' && !$('showmenu').hidden) {
     $('showmenu').hidden = true;
     $('btn-show').classList.remove('on');
@@ -3792,6 +4071,10 @@ window.addEventListener('keydown', (ev) => {
     // the same letter the photo overlay's Shaded box answers to, for the same
     // thing, so there is one key for "fill the bodies in" wherever you are
     if (k === 'h') { $('v3-solid').click(); return; }
+    if (k === 'c' && !ev.ctrlKey && !ev.metaKey) {
+      if (Viewer3D.mode() === 'scene') $('v3-cameras').click();
+      return;
+    }
     if (k === 'q' || k === 'e') {
       Viewer3D.rollBy(((ev.shiftKey ? 15 : 5) * (k === 'e' ? 1 : -1) * Math.PI) / 180);
       return;
@@ -4318,8 +4601,28 @@ function renderPanels() {
 function renderSolvePanel() {
   const el = $('solvepanel');
   const r = state.report;
+  // Offered only where there is something to resume from. On a scene joined
+  // from several captures it is the difference between a solve and a wreck, so
+  // it sits with the solve and not in a settings page nobody opens first.
+  const resume = state.project && state.project.images.some((i) => i.t)
+    ? `<label class="toggle" title="Refine the camera positions already here instead of `
+      + `working them out again from the marks. For a scene joined from several captures, `
+      + `which cannot be solved from scratch. Leave it off otherwise: a fresh solve also `
+      + `checks the answer, and this one only refines it.">`
+      + `<input type="checkbox" id="resumesolve"`
+      + `${(state.project.settings || {}).resume_solve ? ' checked' : ''}> `
+      + `start from the current solution</label>`
+    : '';
+  const wire = () => {
+    const box = $('resumesolve');
+    if (box) box.onchange = () => {
+      state.project.settings.resume_solve = box.checked;
+      markDirty();
+    };
+  };
   if (!r) {
-    el.innerHTML = '<div class="empty">Not solved yet. Mark control lines and tie points, then press Solve.</div>';
+    el.innerHTML = '<div class="empty">Not solved yet. Mark control lines and tie points, then press Solve.</div>' + resume;
+    wire();
     return;
   }
   const rows = [];
@@ -4344,7 +4647,8 @@ function renderSolvePanel() {
   }
   for (const m of r.messages || []) rows.push(`<div class="msg">${escapeHtml(m)}</div>`);
   for (const w of r.warnings || []) rows.push(`<div class="note">${escapeHtml(w)}</div>`);
-  el.innerHTML = rows.join('');
+  el.innerHTML = rows.join('') + resume;
+  wire();
 }
 
 function renderImagePanel() {
@@ -6422,6 +6726,10 @@ function renderObjectsPanel() {
       html += `<div class="msg">Without one the solve places the body, not the camera inside it.</div>`;
     }
     html += `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">`
+          + `<button class="smallbtn" data-place="${escapeHtml(tid)}" `
+          +   `title="Click its two ends in this photo, roughly, and it is fitted to the `
+          +   `image edges of every photo that shows it. Needs solved cameras, no anchors.">`
+          +   `place with two clicks</button>`
           + `<button class="smallbtn" data-autoanchor="${escapeHtml(tid)}" `
           +   `title="Take the best-spread features the model already offers, `
           +   `so posing can start without picking them by hand">use model features</button>`
@@ -6463,7 +6771,9 @@ function renderObjectsPanel() {
             // this body not holding the cameras" is a question asked while
             // scanning the list rather than after selecting one.
             + `${inst.anchors_off ? ' · not voting' : ''}</span></span>`
-            + `<span class="err${bad ? ' hi' : ''}">${shape || (placed ? 'placed' : 'not placed')}</span></div>`;
+            + `<span class="err${bad || (inst.fit && inst.fit.verdict === 'weak') ? ' hi' : ''}">`
+            + `${shape || (!placed ? 'not placed'
+                : inst.fit && inst.fit.verdict === 'weak' ? 'uncertain' : 'placed')}</span></div>`;
     }
     html += `</div>`;
 
@@ -6505,12 +6815,13 @@ function renderObjectsPanel() {
               + `triangulating them against the finished cameras, so its shape error below is a `
               + `measurement with nothing bent to meet it. Untick to let it vote again.</div>`;
       }
-      if (!(rep && rep.placed)) {
+      if (inst.fit && isPlaced(inst)) html += fitHtml(inst);
+      if (!(rep && rep.placed) && !inst.fit) {
         // a bare "not placed" reads as a failure when it usually means the
         // solve has not been run since the marks went in
         html += `<div class="note">${escapeHtml(placementAdvice(inst))}</div>`;
       }
-      if (inst.manual) {
+      if (inst.manual && !inst.fit) {
         html += `<div class="note">posed by hand${isPlaced(inst) ? '' : ' (no pose yet)'} — `
               + `an eye-fit, not a measurement. Snap its anchors and press Enter to `
               + `measure it.</div>`;
@@ -6575,6 +6886,21 @@ function wireObjectsPanel(el) {
   const arrayAll = $('arrayall');
   if (arrayAll) {
     arrayAll.onchange = (e) => { state.arrayIncludeAll = e.target.checked; };
+  }
+
+  for (const btn of el.querySelectorAll('[data-place]')) {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      state.activeTemplate = btn.dataset.place;
+      startPlacing(btn.dataset.place);
+    };
+  }
+  if ($('fitnext')) $('fitnext').onclick = () => nextWayRound(activeInstance());
+  if ($('fitagain')) {
+    $('fitagain').onclick = () => {
+      const inst = activeInstance();
+      startPlacing(inst.template, inst.id);
+    };
   }
 
   for (const btn of el.querySelectorAll('[data-setpart]')) {
@@ -6804,8 +7130,7 @@ function wireObjectsPanel(el) {
       if (!inst || !isPlaced(inst)) return;
       const dir = turnAxisWorld(inst, 'xyz'[axis]);
       rotateInPlace(inst, dir, (e.shiftKey ? -1 : 1) * Math.PI / 2);
-      inst.manual = true;
-      inst.pose_in_part_space = partSpaceState().ok;
+      markHandPosed(inst);
       markDirty();
       renderPanels();
       render();
@@ -7947,8 +8272,15 @@ function buildScene() {
   const objects = instanceList().map((inst) => {
     const template = templateOf(inst);
     const placed = isPlaced(inst);
+    const box = placed && template ? placedBoxWorld(inst, template) : null;
     return {
-      box: placed && template ? placedBoxWorld(inst, template) : null,
+      box,
+      /* Where the label and the click target go: the middle of the body.
+       * ``center`` cannot serve, because with no anchors it is the file's own
+       * origin, and a sensor modelled about its measuring point has that a
+       * metre off the body. ``center`` stays as it is for the glyph scale,
+       * which must not depend on how big a body is. */
+      labelAt: box ? [0, 1, 2].map((k) => (box[0][k] + box[1][k]) / 2) : null,
       id: inst.id,
       label: inst.label || inst.id,
       placed,
@@ -8104,6 +8436,9 @@ function updateViewerBar() {
   // A dead control with no explanation is worse than an absent one, so when
   // there is no GL context the button stays and says what it is instead.
   $('v3-solid').disabled = !Viewer3D.solidAvailable();
+  // a model on its own has no cameras to hide
+  $('v3-cameras').hidden = model;
+  $('v3-cameras').classList.toggle('on', Viewer3D.camerasShown());
   const trackball = Viewer3D.orbitMode() === 'trackball';
   $('v3-orbit').textContent = trackball ? 'trackball' : 'turntable';
   $('v3-orbit').classList.toggle('on', trackball);
@@ -8423,6 +8758,21 @@ $('v3-solid').onclick = () => {
     'ok'
   );
 };
+/* Remembered across reloads, for every project: it is about how crowded the
+ * view is, not about any one scene. */
+const CAMERAS_KEY = 'multispy.view3d.cameras';
+$('v3-cameras').onclick = () => {
+  const on = !Viewer3D.camerasShown();
+  Viewer3D.showCameras(on);
+  try {
+    localStorage.setItem(CAMERAS_KEY, on ? '1' : '0');
+  } catch (e) { /* blocked storage: it still applies for this session */ }
+  updateViewerBar();
+  setStatus(on ? 'photo cameras shown' : 'photo cameras hidden — C brings them back', 'ok');
+};
+try {
+  Viewer3D.showCameras(localStorage.getItem(CAMERAS_KEY) !== '0');
+} catch (e) { /* blocked storage: leave them shown */ }
 $('v3-scene').onclick = () => { Viewer3D.setMode('scene'); updateViewerBar(); };
 $('v3-template').onclick = () => openTemplatePicker();
 

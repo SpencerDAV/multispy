@@ -336,6 +336,16 @@ photo whose residual stands out.
 
 ---
 
+### Solving a scene joined from several captures
+
+**start from the current solution**, in the Solve panel, refines the camera
+positions already in the project instead of working them out from the marks. It
+is off by default, and for an ordinary set it should stay off: a fresh solve is
+also a check, because a camera in the wrong place gets found out, and this only
+polishes what is there. It exists for long scenes held together by a few links
+end to end, which the linear start cannot manage. One such scene, 110 frames, solves to
+1.1 px with it and 135 px without.
+
 ## Known objects, and camera arrays
 
 If something in the scene has a shape you already know, say so and the solve gets
@@ -444,6 +454,52 @@ panel says so rather than quietly returning one of the poses.
 drawn over the real object in the photo. That is the check no number gives you:
 a residual table cannot tell you a body was placed 180° out, and this picture
 can.
+
+### Placing a model from two clicks
+
+Once the cameras are solved and there are plenty of them — a video, or a dozen
+photos round the object — a model can skip the anchors. Press **place with two
+clicks** on its card, then click the two ends of the body's long side in one
+photo, in either order, roughly. Everything else comes out of the images: the
+cameras are held still and the model is fitted to the edges in every photo that
+shows it, at once. It takes 15 to 60 seconds.
+
+Placing a first model this way also gives a scene with no units its real size.
+
+**It tells you when it is not sure**, and then asks rather than keeping the
+answer. It fits the body twice from alternate photos, compares the runner-up
+orientation, and checks whether a longer, shorter or larger body would have
+fitted better — which is how the wrong part number usually shows itself. The
+uncertain ones stay drawn in amber while you page through the photos, with
+**other way round** to step through the orientations it passed over.
+
+Measured on rendered walk-through video with the poses known exactly, two
+arrangements of ten 1.44 m bodies hung at random, cameras solved by the video
+front end, clicks 12 px off the true ends:
+
+| | kept | median error | worst | wrong ones kept |
+|---|---|---|---|---|
+| the arrangement it was tuned on | 10 of 10 | 5 mm, 0.3° | 13 mm, 1.4° | 0 |
+| a fresh one | 6 of 10 | 2 mm, 0.4° | 3 mm, 0.9° | 0 |
+| the first again, with a model 15% too long | 0 of 10 | | | 0 |
+
+The other four of the fresh arrangement were called uncertain, and they were
+wrong. What it needs:
+
+* **Real camera movement.** Photos all taken from one spot leave the distance
+  open, and it says so.
+* **Something to tell the faces apart.** A square-section box looks the same
+  eight ways. The model has to have a flat patch — a window, a plate — that is a
+  different colour from the face around it, and that face has to be in view.
+* **Clicks within about 5% of the body's length.** Worse than that and more of
+  them come back uncertain.
+* **Sharp edges.** The outline it fits is that of the model's large flat faces,
+  so cables drawn one way and hanging another do not matter, and a part with no
+  flats fits poorly.
+
+A placed model carries its verdict in the Known objects panel, moves with the
+cameras it was fitted from when you solve again, and goes back to being an
+eye-fit if you drag it.
 
 ### The optical frame
 
@@ -1363,6 +1419,7 @@ no new dependency.
 |---|---|
 | `X` `Y` `Z` | Put the eye on that axis; `Shift` for the far side, so `Shift+Z` looks straight up the +Z axis at the underside of inverted tooling |
 | `Shift+F` | Frame the selection only — the one to use when a fixture, or a CAD origin far from its own geometry, makes the whole-scene box mostly empty |
+| `C` | Hide or show the photo cameras, when their frustums bury the bodies. Also the **cameras** button; remembered next time. |
 | `T` | Turntable (horizontal drag turns about world Z) ↔ free tumble (about whatever is up on screen) |
 | `Q` `E` | Roll the view, `Shift` for bigger steps |
 | `R` | Level the horizon |
@@ -1519,6 +1576,13 @@ of being absorbed into the pose; and the lever is real, with three marks spread
 across the array beating three on one sensor by 1.365° to 0.118° of pose error
 over six noise seeds.
 
+`test_bodyfit` covers placing a model from two clicks, on photos it draws
+itself: that a cable is not taken for part of the body, that the first placement
+recovers the scene's scale to 2%, that a model of the wrong length is not called
+good, that looking changes nothing, and that a placed body follows the cameras
+through a re-solve. Accuracy is measured separately, on rendered video:
+`tools/synth/scene.py --bodies 10`, then `tools/synth/place.py`.
+
 All of them are pytest-compatible and all of them run standalone.
 
 ---
@@ -1556,6 +1620,8 @@ multispy/
   exif.py       focal length from photo metadata, with confidence
   solve.py      calibration, linear initialisation, known-object placement,
                 bundle adjustment
+  bodyfit.py    places a CAD body from two clicks, by fitting it to the image
+                edges of every photo at once, and says when it is unsure
   project.py    data model and JSON persistence
   stepfile.py   a small ISO 10303-21 writer: assembly tree, placements,
                 wireframe, tessellated meshes, faceted solids, colour

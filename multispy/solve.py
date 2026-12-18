@@ -698,6 +698,56 @@ def initialize_structure(
 # --------------------------------------------------------------------------
 
 
+def _resume_start(project: Project):
+    """A start that hands back the solution already in the project.
+
+    Read before anything else in the solve runs, because calibration rewrites
+    every rotation. See ``Settings.resume_solve``.
+    """
+    cams = {im.id: (np.array(im.R, float), np.array(im.t, float))
+            for im in project.images if im.R is not None and im.t is not None}
+    known = {p.id: np.array(p.xyz, float) for p in project.points if p.xyz is not None}
+
+    def start(project, intrinsics, image_ids, track_ids, tables, report):
+        missing = [i for i in image_ids if i not in cams]
+        if missing:
+            report.warnings.append(
+                f"could not resume: {len(missing)} photo(s) have no position yet "
+                f"({', '.join(missing[:4])}), so this solve started from scratch.")
+            return initialize_structure(project, intrinsics, image_ids, track_ids, tables, report)
+        out = {}
+        for tid in track_ids:
+            if tid in known:
+                out[tid] = known[tid].copy()
+                continue
+            A, b = np.zeros((3, 3)), np.zeros(3)
+            for iid in image_ids:
+                uv = tables[iid].get(tid)
+                if uv is None:
+                    continue
+                cam, (R, t) = intrinsics[iid], cams[iid]
+                x0, y0 = (uv[0] - cam.cx) / cam.f, (uv[1] - cam.cy) / cam.f
+                x, y = x0, y0
+                for _ in range(10):
+                    g = 1 + cam.k1 * (x * x + y * y)
+                    x, y = x0 / g, y0 / g
+                d = R.T @ np.array([x, y, 1.0])
+                d /= np.linalg.norm(d)
+                P = np.eye(3) - np.outer(d, d)
+                A += P
+                b += P @ (-R.T @ t)
+            out[tid] = np.linalg.lstsq(A, b, rcond=1e-8)[0]
+        for iid in image_ids:
+            im = project.image(iid)
+            im.R, im.t = cams[iid][0].copy(), cams[iid][1].copy()
+        report.messages.append(
+            f"resumed from the positions already in the project ({len(image_ids)} photos); "
+            "this solve refined them and did not check them from scratch")
+        return out
+
+    return start
+
+
 def _transform_scene(
     project: Project,
     image_ids: list[str],
@@ -999,6 +1049,12 @@ def fit_instances(
             continue
         entries = sorted(by_instance.get(inst.id, []))
         rep.n_anchors_used = len(entries)
+        if len(entries) < 2 and rep.manual and inst.fit and not rep.n_anchors_marked:
+            # placed from the photos by bodyfit, which needs no anchors and has
+            # already said what it thinks of the result
+            center = project.instance_center(inst)
+            rep.center = None if center is None else center.tolist()
+            continue
         if len(entries) < 2:
             rep.notes.append(
                 f"{rep.n_anchors_used} of {rep.n_anchors_marked} marked anchor(s) reached 2+ "
@@ -1029,6 +1085,7 @@ def fit_instances(
             inst
             for inst in project.placed_object_instances()
             if project.anchors_are_evidence(inst)
+            and not (inst.fit and inst.manual and not marked_count.get(inst.id))
         ]
         if not voting:
             # Every body is muted, which is a chosen state and not a failure.
@@ -2969,16 +3026,27 @@ def _nfev_for(problem: _Problem, iterations: float) -> int:
     return max(1, int(iterations * (groups + 1)))
 
 
-def _solve_once(problem: _Problem, x0: np.ndarray, iterations: float):
+def _solve_once(problem: _Problem, x0: np.ndarray, iterations: float, exact: bool = False):
+    # ``exact``: ``iterations`` is a cap on solver iterations as such, not the
+    # units of :func:`_nfev_for` -- see ``bundle_adjust(max_iterations=...)``.
+    # ``problem.use_analytic``: see ``bundle_adjust(analytic_jac=...)``.
+    if getattr(problem, "use_analytic", False):
+        from .jacobian import jacobian
+
+        jac_args = {"jac": lambda x: jacobian(problem, x)}
+    else:
+        jac_args = {"jac_sparsity": problem.jac_sparsity()}
     return least_squares(
         problem.residuals,
         x0,
-        jac_sparsity=problem.jac_sparsity(),
+        **jac_args,
         method="trf",
         # the robust kernel is already baked into the residuals, see _huberize
         loss="linear",
         x_scale="jac",
-        max_nfev=_nfev_for(problem, iterations),
+        max_nfev=max(1, int(iterations)) if exact else _nfev_for(problem, iterations),
+        # ``problem.ftol``: see ``bundle_adjust(ftol=...)``; None is scipy's 1e-8
+        **({"ftol": problem.ftol} if getattr(problem, "ftol", None) else {}),
         verbose=0,
     )
 
@@ -2991,6 +3059,9 @@ def bundle_adjust(
     report: SolveReport,
     iterations: float = 120.0,
     rounds: int = 2,
+    max_iterations: int | None = None,
+    analytic_jac: bool = False,
+    ftol: float | None = None,
 ) -> tuple[_Problem, np.ndarray]:
     """Refine everything jointly, then do it again knowing what went wrong.
 
@@ -3018,11 +3089,43 @@ def bundle_adjust(
 
     Each round is warm-started, and the gauge prior still pulls towards the
     initialisation rather than towards any round's mistakes.
+
+    ``max_iterations``, when given, replaces ``iterations`` with an exact cap
+    on solver iterations per call. ``iterations`` is not that: scipy's ``trf``
+    leaves the finite-difference Jacobian calls out of ``nfev``, so
+    :func:`_nfev_for` grants about ``iterations x (column groups + 1)`` real
+    iterations -- 120 became 1920 on a 9-clip video project, where the solve
+    then crawled along a flat valley for thousands of iterations with its
+    poses unchanged, and the no-progress check in :func:`_converge` only got
+    a look every 1920. The default is left as it is on purpose: on deliberately
+    corrupted anchors (``tests/test_focal.py``'s scattered marking) an exact
+    120 left the guarded focal 18-26% out where the larger budget held it to
+    1-14%, so hand-clicked projects keep the budget they were tuned on.
+
+    ``analytic_jac`` computes the Jacobian in closed form (``jacobian.py``)
+    instead of by finite differences, where the problem has only the blocks it
+    covers -- tie points, control lines, stated distances and axis locks, the
+    depth barrier, the gauge prior and the focal window; a project with anchors
+    or grouped lines keeps finite differences. Off by default so existing projects solve with
+    exactly the arithmetic they always have.
+
+    ``ftol`` replaces scipy's relative cost tolerance (1e-8) for every solver
+    call. At 1e-8 a large problem started near its answer still spends its
+    whole cap: on the 9-clip video project a warm re-solve ran 120 iterations
+    with the cost moving in its sixth figure (22794.4 to 22794.4), then the
+    second round did the same. None keeps scipy's value.
     """
     problem = _Problem(project, intrinsics, image_ids, point_ids)
+    problem.ftol = ftol
     report.warnings.extend(problem.setup_notes)
+    if analytic_jac:
+        from .jacobian import supported
+
+        problem.use_analytic = supported(problem)
     x = problem.pack()
     s = project.settings
+    exact = max_iterations is not None
+    cap = float(max_iterations) if exact else iterations
 
     _anneal_in(problem, x, report)
 
@@ -3030,7 +3133,7 @@ def bundle_adjust(
     result = None
     last = max(1, int(rounds)) - 1
     for rnd in range(max(1, int(rounds))):
-        result, nfev = _converge(problem, x, iterations)
+        result, nfev = _converge(problem, x, cap, exact=exact)
         x = result.x
         outcome = "converged" if result.status > 0 else "hit the iteration limit"
         if rnd == 0:
@@ -3101,7 +3204,7 @@ def _report_culling(problem: _Problem, report: SolveReport) -> None:
         )
 
 
-def _converge(problem: _Problem, x: np.ndarray, iterations: float, extensions: int = 2):
+def _converge(problem: _Problem, x: np.ndarray, iterations: float, extensions: int = 2, exact: bool = False):
     """Solve, and keep going if it ran out of iterations rather than answers.
 
     The whole weighting stage downstream reads this pass as a statement about
@@ -3111,11 +3214,11 @@ def _converge(problem: _Problem, x: np.ndarray, iterations: float, extensions: i
     a healthy project is always: the first call converges and this returns it
     untouched.
     """
-    result = _solve_once(problem, x, iterations)
+    result = _solve_once(problem, x, iterations, exact)
     nfev = result.nfev
     tries = 0
     while result.status <= 0 and tries < extensions:
-        nxt = _solve_once(problem, result.x, iterations)
+        nxt = _solve_once(problem, result.x, iterations, exact)
         nfev += nxt.nfev
         tries += 1
         # No further forward: extending again would only spend time. Better to
@@ -3658,14 +3761,37 @@ def _check_camera_groups(project: Project, report: SolveReport) -> None:
         )
 
 
-def solve(project: Project, run_bundle: bool = True) -> SolveReport:
-    """Run the whole pipeline and return a report suitable for the UI."""
+def solve(project: Project, run_bundle: bool = True, max_iterations: int | None = None,
+          start=None, analytic_jac: bool = False, ftol: float | None = None) -> SolveReport:
+    """Run the whole pipeline and return a report suitable for the UI.
+
+    ``max_iterations`` is passed to :func:`bundle_adjust`: an exact cap on
+    solver iterations per call, for callers whose problems are large enough
+    that the default budget's long tail costs real time. None is the solve
+    everyone gets.
+
+    ``start`` replaces :func:`initialize_structure`, with the same signature
+    and contract: set ``t`` on every image in ``image_ids`` (it may also set
+    ``R``), return a position for every tie point in ``track_ids``, or None.
+    For callers whose tie points carry outliers the linear initialisation is
+    not built to resist -- ``msvideo``'s cross-video ties, for one. None is
+    MultiSpy's own. ``analytic_jac`` and ``ftol``: see :func:`bundle_adjust`."""
     report = SolveReport()
 
     # Before anything else, because the part's identity pose is the definition
     # of the frame the nominals build rather than a value to be refined, and a
     # project reopened from a hand-edited file could carry anything here.
     project.pin_part()
+
+    from . import bodyfit
+
+    # bodies fitted to the photos belong to the cameras, and those are about to
+    # move. None unless the project has one, and then nothing below changes.
+    edge_placed = bodyfit.snapshot(project)
+    if start is None and project.settings.resume_solve:
+        start = _resume_start(project)
+        # opted in to a large scene, so to the settings large scenes need too
+        analytic_jac, ftol = True, ftol or 1e-6
 
     report.stage = "checking the camera groups"
     # Repairs made when the file was read. Said here rather than swallowed,
@@ -3744,7 +3870,7 @@ def solve(project: Project, run_bundle: bool = True) -> SolveReport:
         return report
 
     report.stage = "linear initialisation"
-    positions = initialize_structure(project, intrinsics, main, keep_tracks, tables, report)
+    positions = (start or initialize_structure)(project, intrinsics, main, keep_tracks, tables, report)
     if positions is None:
         return report
 
@@ -3774,7 +3900,9 @@ def solve(project: Project, run_bundle: bool = True) -> SolveReport:
     problem: _Problem
     if run_bundle:
         report.stage = "bundle adjustment"
-        problem, x_final = bundle_adjust(project, intrinsics, main, point_ids, report)
+        problem, x_final = bundle_adjust(project, intrinsics, main, point_ids, report,
+                                           max_iterations=max_iterations, analytic_jac=analytic_jac,
+                                           ftol=ftol)
     else:
         problem = _Problem(project, intrinsics, main, point_ids)
         x_final = problem.pack()
@@ -3872,6 +4000,31 @@ def solve(project: Project, run_bundle: bool = True) -> SolveReport:
                 f"stated distances and known object geometry agree on scale to "
                 f"{off * 100:.2f}% -- two independent measurements, so this is a real check."
             )
+
+    if edge_placed is not None:
+        carried = bodyfit.carry(project, edge_placed, report.scale_is_metric)
+        if carried is None:
+            report.warnings.append(
+                "the models placed from the photos could not be carried to the new cameras: too few "
+                "cameras are in both solves. Place them again."
+            )
+        else:
+            size, _n = carried
+            if not report.scale_is_metric:
+                report.scale_is_metric = True
+                report.scale_source = "a CAD model placed from the photos"
+                report.messages[:] = [
+                    m for m in report.messages if not m.startswith("scale is arbitrary.")]
+            elif abs(size - 1) > 0.02:
+                report.warnings.append(
+                    f"the scene is now {abs(size - 1) * 100:.0f}% "
+                    f"{'larger' if size > 1 else 'smaller'} than when its models were placed from "
+                    "the photos, so they are the wrong size for it. Place them again."
+                )
+            for inst in project.placed_object_instances():
+                if inst.id in edge_placed["bodies"] and inst.id in report.instances:
+                    center = project.instance_center(inst)
+                    report.instances[inst.id].center = None if center is None else center.tolist()
 
     hand = [
         inst

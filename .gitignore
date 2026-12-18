@@ -28,6 +28,8 @@ export/
 # Virtual environment (~220 MB)
 .venv/
 venv/
+# The video front end's own venv (OpenCV), see requirements-video.txt
+.venv-video/
 
 # Python
 __pycache__/

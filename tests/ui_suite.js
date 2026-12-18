@@ -51,7 +51,9 @@ const instId = (state.project.instances||[]).find(o=>o.R).id;
 // stale the moment anything is undone -- always look it up again
 const INST = () => (state.project.instances||[]).find(o=>o.id===instId);
 const TPL = () => templateOf(INST());
-const CTR = () => instanceCenterWorld(INST(), TPL());
+// the point the app itself turns and resizes a body about; with no anchors that
+// is the middle of the geometry, not the file's origin
+const CTR = () => pivotWorld(INST());
 state.activeInstance = instId; state.activeTemplate = INST().template;
 renderPanels();
 if (!Viewer3D.isOn()) document.getElementById('btn-3d').click();
@@ -109,10 +111,20 @@ ok('A11 alt-drag pans rather than rolling', (() => {
 })());
 Viewer3D.frameAll();
 
+ok('A12 cameras hide, stay out of the way of clicks, and come back', (() => {
+  const was=Viewer3D.camerasShown(); Viewer3D.showCameras(true); Viewer3D.frameAll();
+  const shown=hash(c3()), v0=JSON.stringify(Viewer3D.view());
+  key('c'); const hidden=hash(c3()), off=!Viewer3D.camerasShown(), v1=JSON.stringify(Viewer3D.view());
+  key('c'); const back=hash(c3()), on=Viewer3D.camerasShown();
+  if(!was) key('c');
+  return off && on && hidden!==shown && back===shown && v0===v1;
+})());
+
 // ---- B. framing ----------------------------------------------------------
 const sc = buildScene(); const obox = sc.objects.find(o=>o.id===instId).box;
 const m = meshFor(INST().template); const t = TPL();
-const expect = Math.max(...m.size)*t.unit_scale;
+// a turned body's box is not its size: each world axis sees |R| times it
+const expect = Math.max(...INST().R.map((_,k)=>INST().R[k].reduce((a,r,i)=>a+Math.abs(r)*m.size[i],0)))*t.unit_scale;
 const got = Math.max(...[0,1,2].map(k=>obox[1][k]-obox[0][k]));
 ok('B1 object box matches mesh size', Math.abs(got-expect)<1e-9, got+' vs '+expect);
 ok('B2 focus is the selected object', JSON.stringify(sc.focus)===JSON.stringify(obox));
@@ -146,6 +158,15 @@ ok('B10 a zero-size focus box does not collapse the zoom', (() => {
   const okFlag=Viewer3D.frameSelection(); const d1=Viewer3D.view().dist;
   mm.bounds=keepB; Object.assign(inst2,{R:keepR,t:keepT});
   return okFlag && Math.abs(d1-d0)<1e-9;
+})());
+
+ok('B11 the label sits on the body, wherever the file put its origin', (() => {
+  const mm=meshFor(INST().template); const keepB=cp(mm.bounds);
+  mm.bounds=keepB.map(b=>[b[0],b[1],b[2]-5000]);   // the same body, far from its origin
+  const o=buildScene().objects.find(x=>x.id===instId);
+  const want=objectToWorld(INST(),TPL(),[0,1,2].map(k=>(mm.bounds[0][k]+mm.bounds[1][k])/2));
+  mm.bounds=keepB;
+  return Math.max(...o.labelAt.map((v,k)=>Math.abs(v-want[k])))<1e-9;
 })());
 
 // ---- C. scale ------------------------------------------------------------

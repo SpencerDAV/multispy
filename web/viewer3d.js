@@ -85,6 +85,10 @@ const Viewer3D = (() => {
      * placed the right way round. Turning it off falls back to the wireframe,
      * which is also what happens on its own when there is no GL context. */
     solid: true,
+    /* Whether the photo cameras are drawn. A video project has a hundred or
+     * more, strung through the middle of the scene, and their pyramids bury
+     * the bodies. Hidden cameras are not pickable either. */
+    cameras: true,
     orbit: 'turntable',   // 'turntable' (world Z) | 'trackball' (camera up)
     dist: 4,
     target: [0, 0, 0],
@@ -1079,7 +1083,7 @@ const Viewer3D = (() => {
      * pyramid metres long over the cameras it is meant to mark. */
     const markScale = Math.max(scene.markScale || extent, 1e-6);
     const camSize = markScale * 0.06;
-    for (const cam of scene.cameras || []) {
+    for (const cam of state.cameras ? scene.cameras || [] : []) {
       const { verts, edges } = frustumEdges(
         cam.center,
         cam.R,
@@ -1151,7 +1155,7 @@ const Viewer3D = (() => {
         }
       }
 
-      const centerWorld = obj.center || obj.t;
+      const centerWorld = obj.labelAt || obj.center || obj.t;
       const s = P.project(centerWorld);
       if (s) {
         state.screen.push({ kind: 'object', id: obj.id, x: s.x, y: s.y, z: s.z });
@@ -1281,12 +1285,13 @@ const Viewer3D = (() => {
       return;
     }
     const lines = [
-      `${(scene.cameras || []).length} photo camera(s)`,
+      // a hidden camera must never read as a missing one
+      `${(scene.cameras || []).length} photo camera(s)${state.cameras ? '' : ', hidden — C shows them'}`,
       `${(scene.objects || []).filter((o) => o.placed).length} placed object(s)`,
       ...(scene.origin ? ["0,0,0 is the drawing's own origin"] : []),
       ...(scene.origin && scene.origin.sphere
           ? ['the sphere is where the origin sits 95% of the time'] : []),
-      'click a camera to jump to that photo',
+      ...(state.cameras ? ['click a camera to jump to that photo'] : []),
     ];
     ctx.font = '11px sans-serif';
     ctx.fillStyle = '#8b93a1';
@@ -1518,6 +1523,12 @@ const Viewer3D = (() => {
     solidWhy: () => gpu.why,
     setSolid(on) {
       state.solid = !!on;
+      render();
+    },
+    camerasShown: () => state.cameras,
+    showCameras(on) {
+      state.cameras = !!on;
+      state.hover = null;
       render();
     },
     /** What the GL layer actually drew for one mesh payload, for the status

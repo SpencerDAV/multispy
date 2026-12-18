@@ -1,0 +1,7 @@
+# The video front end (msvideo/) only. The core multispy package never imports
+# it and keeps to requirements.txt, so the Pyodide static build is unaffected.
+#
+#   py -3.12 -m venv .venv-video
+#   .venv-video\Scripts\python.exe -m pip install -r requirements-video.txt
+-r requirements.txt
+opencv-python-headless>=4.8

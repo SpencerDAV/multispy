@@ -665,6 +665,14 @@ class ObjectInstance:
     how well it met nominals taken from the thing being judged has proved
     nothing. Keeping the provenance means a report can say which bodies are
     evidence and which are assumptions."""
+    fit: dict[str, Any] = field(default_factory=dict)
+    """How :mod:`multispy.bodyfit` placed this body, if it did: the verdict and
+    its reasons, the two clicks, and the lookalike orientations it passed over.
+
+    Empty for every other body. A body with one is also ``manual``, because no
+    anchors stand behind it, but it differs from an eye-fit in one way that
+    matters: it was measured against the cameras, so a re-solve that moves the
+    cameras has to carry it along (see ``bodyfit.snapshot``)."""
 
 
 @dataclass
@@ -905,6 +913,18 @@ class Settings:
     The independent check. Chamfer cost is the thing being minimised, so of
     course it goes down; the clicked marks in that photo were not part of the
     objective and have every right to veto the result."""
+    resume_solve: bool = False
+    """Start a solve from the poses and points already in the project, instead of
+    working them out again from the marks.
+
+    Off, because starting fresh is what makes a solve a check: a camera in the
+    wrong place is found out rather than refined. It is for a scene the linear
+    start cannot manage -- several captures joined end to end, where each link
+    is a handful of points and the start has no sense of which way the chain
+    runs. On the project this was added for, 110 frames that solve to 1.1 px
+    from where they stand came out at 135 px from scratch. The solve says in its
+    messages that it resumed, and falls back to a fresh start if any camera it
+    needs has no position yet."""
     gauge_weight: float = 1e-3
     """Weak prior holding the solution near its initialisation in the 7 gauge
     directions. Too small to bias anything, large enough to keep the normal
@@ -1507,6 +1527,7 @@ class Project:
                     "manual": o.manual,
                     "pose_in_part_space": o.pose_in_part_space,
                     "calibrated": o.calibrated,
+                    **({"fit": o.fit} if o.fit else {}),
                     "is_part": o.is_part,
                     "R": o.R.tolist() if o.R is not None else None,
                     "t": o.t.tolist() if o.t is not None else None,
@@ -1670,6 +1691,7 @@ class Project:
                 manual=bool(raw.get("manual", False)),
                 pose_in_part_space=bool(raw.get("pose_in_part_space", False)),
                 calibrated=str(raw.get("calibrated", "") or ""),
+                fit=dict(raw.get("fit") or {}),
                 is_part=bool(raw.get("is_part", False)),
             )
             if raw.get("R") is not None:
